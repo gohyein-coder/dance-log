@@ -10,5 +10,5 @@ window.DANCELOG_CONFIG = {
   // (선택) 앱이 배포된 주소. 캘린더 "기록하기" 알림 일정에 들어갈 링크입니다.
   // 비워두면 현재 접속한 주소를 자동으로 사용합니다.
   // 예: 'https://username.github.io/dance-log/'
-  APP_URL: '',
+  APP_URL: 'https://gohyein-coder.github.io/dance-log/',
 };
