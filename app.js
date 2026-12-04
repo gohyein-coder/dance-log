@@ -1,0 +1,1058 @@
+/* DanceLog — Google 캘린더 연동 댄스 레슨 로그 (PWA, 서버 불필요)
+ *
+ * 데이터 흐름
+ *  - 수업(세션)  : Google 캘린더 일정에서 읽어옴. 제목 규칙 "[장르] 수업명"
+ *  - 기록/계획   : localStorage 캐시 + Google Drive appDataFolder(dancelog.json)로 PC↔모바일 동기화
+ *  - 종료 알림   : ① 앱이 열려 있으면 브라우저 알림 + 인앱 시트
+ *                  ② (옵션) 캘린더에 수업 종료 시각 "📝 수업 기록" 알림 일정을 자동 생성
+ *                     → 앱이 꺼져 있어도 휴대폰 캘린더 앱이 알림을 띄우고, 링크로 기록 화면 진입
+ */
+'use strict';
+
+const CFG = window.DANCELOG_CONFIG || {};
+const SCOPES = [
+  'https://www.googleapis.com/auth/calendar.events',
+  'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+  'https://www.googleapis.com/auth/drive.appdata',
+].join(' ');
+const CAL_API = 'https://www.googleapis.com/calendar/v3';
+const DRIVE_FILE = 'dancelog.json';
+const MIN = 60e3, DAY = 864e5;
+const PLAN_START = '──── 💃 DanceLog 수업 계획 ────';
+const PLAN_END = '──── /DanceLog ────';
+
+/* ───────────── utils ───────────── */
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const nl2br = (s) => esc(s).replace(/\n/g, '<br>');
+const lines = (s) => String(s || '').split('\n').map((x) => x.trim()).filter(Boolean);
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem('dl.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { localStorage.setItem('dl.' + k, JSON.stringify(v)); },
+  del(k) { localStorage.removeItem('dl.' + k); },
+};
+const startOfDay = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return +d; };
+const fmtDate = (t, opt = {}) => new Date(t).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short', ...opt });
+const fmtTime = (t) => new Date(t).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
+const fmtRange = (s) => `${fmtTime(s.start)}–${fmtTime(s.end)}`;
+const relDay = (t) => {
+  const diff = Math.round((startOfDay(t) - startOfDay(Date.now())) / DAY);
+  return { 0: '오늘', 1: '내일', 2: '모레', '-1': '어제' }[diff] ?? (diff > 0 ? `${diff}일 후` : `${-diff}일 전`);
+};
+const hue = (g) => { let h = 7; for (const c of String(g || '?')) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
+const gvar = (g) => `--gh:${hue(g)}`;
+const stars = (n) => (n ? '★'.repeat(n) + '☆'.repeat(5 - n) : '–');
+const appUrl = (hash = '') => (CFG.APP_URL || location.origin + location.pathname) + hash;
+
+/* ───────────── state ───────────── */
+const DEFAULT_SETTINGS = {
+  calendarId: 'primary',
+  detect: 'tag',            // 'tag' = [장르] 태그가 있는 일정만 / 'all' = 선택 캘린더의 모든 일정
+  notifyWindowMin: 240,     // 종료 후 몇 분까지 알림 대상으로 볼지
+  reminderEvents: false,    // 캘린더에 종료 알림 일정 자동 생성
+  planToCalendar: true,     // 다음 수업 일정 설명에 계획 기록
+  rangeDays: 60,
+};
+const state = {
+  mode: LS.get('mode', 'none'), // none | demo | google
+  settings: { ...DEFAULT_SETTINGS, ...LS.get('settings', {}) },
+  token: LS.get('token', null),
+  db: LS.get('db', { version: 1, records: {}, classPlans: {} }),
+  lessons: [], lessonMap: new Map(), reminders: [], calendars: [],
+  loading: false, lastSync: 0, error: null, driveId: null, driveOk: null,
+};
+const saveSettings = () => LS.set('settings', state.settings);
+
+/* ───────────── title parsing ───────────── */
+function stripPlanBlock(d) {
+  d = String(d || '');
+  const i = d.indexOf(PLAN_START);
+  if (i < 0) return d.trim();
+  const j = d.indexOf(PLAN_END, i);
+  return (d.slice(0, i) + (j < 0 ? '' : d.slice(j + PLAN_END.length))).trim();
+}
+function parseTitle(summary, description) {
+  const title = String(summary || '').trim();
+  let m = title.match(/^[\[【(]\s*([^\]】)]+?)\s*[\]】)]\s*(.*)$/);
+  if (m) return { genre: m[1], name: m[2] || m[1] };
+  m = title.match(/#([^\s#]+)/);
+  if (m) return { genre: m[1], name: title.replace(m[0], '').replace(/\s+/g, ' ').trim() || m[1] };
+  m = stripPlanBlock(description).replace(/<[^>]+>/g, '\n').match(/장르\s*[:：]\s*([^\n]+)/);
+  if (m) return { genre: m[1].trim(), name: title };
+  return { genre: null, name: title };
+}
+function normEvent(e) {
+  const allDay = !e.start?.dateTime;
+  const { genre, name } = parseTitle(e.summary, e.description);
+  const g = genre || '미분류';
+  return {
+    id: e.id,
+    title: e.summary || '(제목 없음)',
+    name: name || '(제목 없음)',
+    genre: g,
+    hasTag: !!genre,
+    classKey: `${g}::${(name || '').toLowerCase().replace(/\s+/g, ' ')}`,
+    start: +new Date(e.start?.dateTime || e.start?.date),
+    end: +new Date(e.end?.dateTime || e.end?.date),
+    location: e.location || '',
+    allDay,
+    status: e.status,
+    htmlLink: e.htmlLink || '',
+    reminderFor: e.extendedProperties?.private?.danceLogFor || null,
+  };
+}
+const metaOf = (s) => ({ title: s.title, name: s.name, genre: s.genre, classKey: s.classKey, start: s.start, end: s.end, location: s.location || '' });
+
+/* ───────────── sessions & records ───────────── */
+const rec = (id) => state.db.records[id] || {};
+const hasLog = (s) => !!rec(s.id).log;
+function sessionById(id) {
+  if (state.lessonMap.has(id)) return state.lessonMap.get(id);
+  const m = rec(id).meta;
+  return m ? { ...m, id } : null;
+}
+function statusOf(s) {
+  const now = Date.now();
+  if (hasLog(s)) return 'done';
+  if (now < s.start) return 'upcoming';
+  if (now < s.end) return 'live';
+  return 'pending';
+}
+const STATUS_LABEL = { done: '기록 완료', upcoming: '예정', live: '진행 중', pending: '기록 대기' };
+function findNext(s) {
+  return state.lessons.find((l) => l.classKey === s.classKey && l.start > s.start) || null;
+}
+function findPrevLogged(s) {
+  let best = null;
+  for (const [id, r] of Object.entries(state.db.records)) {
+    if (!r.log || !r.meta || r.meta.classKey !== s.classKey || r.meta.start >= s.start) continue;
+    if (!best || r.meta.start > best.start) best = { ...r.meta, id };
+  }
+  return best;
+}
+function pendingSessions() {
+  const now = Date.now();
+  return state.lessons.filter((l) => l.end <= now && now - l.end < 14 * DAY && !hasLog(l)).sort((a, b) => b.end - a.end);
+}
+function touch(id, patch) {
+  const r = (state.db.records[id] ||= {});
+  Object.assign(r, patch, { updatedAt: Date.now() });
+  saveDb();
+}
+
+function processEvents(raw) {
+  const all = raw.filter((e) => e.status !== 'cancelled').map(normEvent);
+  state.reminders = all.filter((e) => e.reminderFor);
+  state.lessons = all
+    .filter((e) => !e.reminderFor && !e.allDay && (state.settings.detect === 'all' || e.hasTag))
+    .sort((a, b) => a.start - b.start);
+  state.lessonMap = new Map(state.lessons.map((l) => [l.id, l]));
+  let dirty = false;
+  // 기록이 있는 수업은 제목/시간 변경을 스냅샷에 반영
+  for (const l of state.lessons) {
+    const r = state.db.records[l.id];
+    if (r && JSON.stringify(r.meta) !== JSON.stringify(metaOf(l))) { r.meta = metaOf(l); dirty = true; }
+  }
+  // 다음 수업이 아직 캘린더에 없을 때 저장해둔 계획 → 다음 수업이 생기면 연결
+  for (const [key, plan] of Object.entries(state.db.classPlans || {})) {
+    if (!plan) continue;
+    const from = rec(plan.fromEventId).meta?.start ?? plan.updatedAt ?? 0;
+    const next = state.lessons.find((l) => l.classKey === key && l.start > from);
+    if (next && !rec(next.id).plan) {
+      touch(next.id, { meta: metaOf(next), plan });
+      state.db.classPlans[key] = null;
+      dirty = true;
+    }
+  }
+  if (dirty) saveDb();
+}
+
+/* ───────────── persistence (local + Drive) ───────────── */
+let saveTimer;
+function saveDb() {
+  LS.set('db', state.db);
+  if (state.mode === 'google') {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => pushDrive().catch((e) => { state.driveOk = false; toast('Drive 동기화 실패: ' + e.message, 'err'); }), 1200);
+  }
+}
+function mergeDb(a, b) {
+  const out = { version: 1, records: { ...(a.records || {}) }, classPlans: { ...(a.classPlans || {}) } };
+  for (const [id, r] of Object.entries(b.records || {})) {
+    if (!out.records[id] || (r.updatedAt || 0) > (out.records[id].updatedAt || 0)) out.records[id] = r;
+  }
+  for (const [k, p] of Object.entries(b.classPlans || {})) {
+    const cur = out.classPlans[k];
+    if (!cur || (p && (p.updatedAt || 0) > (cur.updatedAt || 0))) out.classPlans[k] = p;
+  }
+  return out;
+}
+async function driveFindId() {
+  if (state.driveId) return state.driveId;
+  const q = encodeURIComponent(`name='${DRIVE_FILE}'`);
+  const r = await gfetch(`https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)`);
+  state.driveId = r.files?.[0]?.id || null;
+  return state.driveId;
+}
+async function pullDrive() {
+  const id = await driveFindId();
+  if (!id) return null;
+  const r = await gfetch(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`);
+  return typeof r === 'string' ? JSON.parse(r || '{}') : r;
+}
+async function pushDrive() {
+  const id = await driveFindId();
+  const body = JSON.stringify(state.db);
+  if (id) {
+    await gfetch(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body,
+    });
+  } else {
+    const b = 'dl' + Math.random().toString(36).slice(2);
+    const meta = JSON.stringify({ name: DRIVE_FILE, parents: ['appDataFolder'], mimeType: 'application/json' });
+    const mp = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${b}--`;
+    const r = await gfetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+      method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body: mp,
+    });
+    state.driveId = r.id;
+  }
+  state.driveOk = true;
+}
+async function syncDrive() {
+  try {
+    const remote = await pullDrive();
+    if (remote) state.db = mergeDb(state.db, remote);
+    LS.set('db', state.db);
+    await pushDrive();
+  } catch (e) {
+    state.driveOk = false;
+    console.warn(e);
+    toast('Drive 동기화를 사용할 수 없어 이 기기에만 저장합니다.', 'err');
+  }
+}
+
+/* ───────────── Google auth & fetch ───────────── */
+let gisPromise, tokenClient, tokenWaiters = [];
+function loadGIS() {
+  return (gisPromise ||= new Promise((res, rej) => {
+    if (window.google?.accounts?.oauth2) return res();
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.async = true;
+    s.onload = () => res();
+    s.onerror = () => { gisPromise = null; rej(new Error('Google 로그인 스크립트를 불러오지 못했어요.')); };
+    document.head.appendChild(s);
+  }));
+}
+async function requestToken(prompt = '') {
+  if (!CFG.GOOGLE_CLIENT_ID) throw new Error('config.js 에 GOOGLE_CLIENT_ID 가 설정되지 않았어요.');
+  await loadGIS();
+  tokenClient ||= google.accounts.oauth2.initTokenClient({
+    client_id: CFG.GOOGLE_CLIENT_ID,
+    scope: SCOPES,
+    callback: (resp) => {
+      const ws = tokenWaiters.splice(0);
+      if (resp.error) return ws.forEach((w) => w.rej(new Error(resp.error_description || resp.error)));
+      state.token = { access_token: resp.access_token, exp: Date.now() + (resp.expires_in - 60) * 1000 };
+      LS.set('token', state.token);
+      ws.forEach((w) => w.res(resp.access_token));
+    },
+    error_callback: (err) => {
+      tokenWaiters.splice(0).forEach((w) => w.rej(new Error(err.type === 'popup_closed' ? '로그인 창이 닫혔어요.' : (err.message || err.type))));
+    },
+  });
+  return new Promise((res, rej) => {
+    tokenWaiters.push({ res, rej });
+    tokenClient.requestAccessToken({ prompt });
+  });
+}
+async function ensureToken() {
+  if (state.token && state.token.exp > Date.now()) return state.token.access_token;
+  return requestToken('');
+}
+async function gfetch(url, opts = {}, retry = true) {
+  const tok = await ensureToken();
+  const headers = { Authorization: 'Bearer ' + tok, ...(opts.headers || {}) };
+  let body = opts.body;
+  if (opts.json !== undefined) { body = JSON.stringify(opts.json); headers['Content-Type'] = 'application/json'; }
+  const res = await fetch(url, { method: opts.method || 'GET', headers, body });
+  if (res.status === 401 && retry) { state.token = null; LS.del('token'); return gfetch(url, opts, false); }
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).error?.message || msg; } catch {}
+    throw new Error(`${res.status} ${msg}`);
+  }
+  if (res.status === 204) return null;
+  return (res.headers.get('content-type') || '').includes('json') ? res.json() : res.text();
+}
+
+async function fetchCalendars() {
+  const r = await gfetch(`${CAL_API}/users/me/calendarList?minAccessRole=writer&fields=items(id,summary,primary,backgroundColor)`);
+  state.calendars = r.items || [];
+}
+async function fetchGoogleEvents() {
+  const s = state.settings, now = Date.now();
+  const params = new URLSearchParams({
+    singleEvents: 'true', orderBy: 'startTime', maxResults: '2500',
+    timeMin: new Date(now - s.rangeDays * DAY).toISOString(),
+    timeMax: new Date(now + s.rangeDays * DAY).toISOString(),
+    fields: 'nextPageToken,items(id,status,summary,description,location,start,end,htmlLink,extendedProperties)',
+  });
+  const items = [];
+  let pageToken;
+  do {
+    if (pageToken) params.set('pageToken', pageToken);
+    const r = await gfetch(`${CAL_API}/calendars/${encodeURIComponent(s.calendarId)}/events?${params}`);
+    items.push(...(r.items || []));
+    pageToken = r.nextPageToken;
+  } while (pageToken);
+  return items;
+}
+
+/* 수업 종료 시각에 "📝 수업 기록" 일정을 만들어 휴대폰 캘린더 앱이 알림을 띄우게 함 */
+function reminderBody(l) {
+  return {
+    summary: `📝 수업 기록 · ${l.title}`,
+    description: `수업이 끝났어요! 아래 링크에서 바로 종료 기록을 남겨주세요.\n${appUrl('#/log/' + encodeURIComponent(l.id))}\n\n(DanceLog가 자동으로 만든 알림 일정입니다)`,
+    start: { dateTime: new Date(l.end).toISOString() },
+    end: { dateTime: new Date(l.end + 5 * MIN).toISOString() },
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 0 }] },
+    transparency: 'transparent',
+    colorId: '8',
+    extendedProperties: { private: { danceLogFor: l.id } },
+  };
+}
+async function syncReminderEvents() {
+  if (state.mode !== 'google' || !state.settings.reminderEvents) return 0;
+  const now = Date.now(), horizon = now + 14 * DAY;
+  const cal = `${CAL_API}/calendars/${encodeURIComponent(state.settings.calendarId)}/events`;
+  const byTarget = new Map(state.reminders.map((r) => [r.reminderFor, r]));
+  let n = 0;
+  for (const l of state.lessons) {
+    if (l.end < now || l.start > horizon) { byTarget.delete(l.id); continue; }
+    const ex = byTarget.get(l.id);
+    byTarget.delete(l.id);
+    const body = reminderBody(l);
+    if (!ex) { await gfetch(cal, { method: 'POST', json: body }); n++; }
+    else if (ex.start !== l.end || ex.title !== body.summary) {
+      await gfetch(`${cal}/${encodeURIComponent(ex.id)}`, { method: 'PATCH', json: { start: body.start, end: body.end, summary: body.summary } });
+      n++;
+    }
+  }
+  // 대상 수업이 사라진(삭제/태그 제거) 미래 알림 일정 정리
+  for (const r of byTarget.values()) {
+    if (r.start > now) { await gfetch(`${cal}/${encodeURIComponent(r.id)}`, { method: 'DELETE' }); n++; }
+  }
+  return n;
+}
+async function removeAllReminderEvents() {
+  const cal = `${CAL_API}/calendars/${encodeURIComponent(state.settings.calendarId)}/events`;
+  const now = Date.now();
+  let n = 0;
+  for (const r of state.reminders) if (r.start > now) { await gfetch(`${cal}/${encodeURIComponent(r.id)}`, { method: 'DELETE' }); n++; }
+  return n;
+}
+async function writePlanToCalendar(s, plan) {
+  const url = `${CAL_API}/calendars/${encodeURIComponent(state.settings.calendarId)}/events/${encodeURIComponent(s.id)}`;
+  const ev = await gfetch(url + '?fields=description');
+  const base = stripPlanBlock(ev.description);
+  const body = [PLAN_START];
+  if (plan.goals?.length) body.push('🎯 목표', ...plan.goals.map((g) => '☐ ' + g));
+  if (plan.tasks) body.push('', '🏠 수업 전 연습', plan.tasks);
+  if (plan.prep) body.push('', '🎒 준비물·메모', plan.prep);
+  body.push('', `기록하기: ${appUrl('#/log/' + encodeURIComponent(s.id))}`, PLAN_END);
+  await gfetch(url, { method: 'PATCH', json: { description: (base ? base + '\n\n' : '') + body.join('\n') } });
+}
+
+/* ───────────── demo data ───────────── */
+function demoEvents() {
+  let anchor = LS.get('demoAnchor', 0);
+  if (!anchor || Date.now() - anchor > 6 * 3600e3) { anchor = Date.now(); LS.set('demoAnchor', anchor); }
+  const today = startOfDay(anchor);
+  const classes = [
+    { t: '[힙합] 기초 그루브', dow: 1, h: 19, m: 0, dur: 90, loc: '무브 스튜디오 A홀' },
+    { t: '[왁킹] 루틴 클래스', dow: 3, h: 20, m: 0, dur: 80, loc: '무브 스튜디오 B홀' },
+    { t: '[걸스힙합] K-POP 안무', dow: 5, h: 19, m: 30, dur: 90, loc: '스텝업 댄스' },
+    { t: '[코레오] 주말 코레오', dow: 6, h: 14, m: 0, dur: 120, loc: '스텝업 댄스' },
+  ];
+  const ev = (id, t, start, dur, loc) => ({
+    id, summary: t, location: loc,
+    start: { dateTime: new Date(start).toISOString() },
+    end: { dateTime: new Date(start + dur * MIN).toISOString() },
+  });
+  const out = [];
+  for (let d = -35; d <= 35; d++) {
+    const day = today + d * DAY;
+    if (d === 0) continue;
+    const date = new Date(day);
+    classes.forEach((c, i) => {
+      if (date.getDay() === c.dow) out.push(ev(`demo${i}_${date.toISOString().slice(0, 10)}`, c.t, day + (c.h * 60 + c.m) * MIN, c.dur, c.loc));
+    });
+  }
+  // 오늘: 방금 끝난 수업 1개 + 이따 저녁 수업 1개
+  const endedAt = Math.floor((anchor - 12 * MIN) / MIN) * MIN;
+  out.push(ev('demo0_today', classes[0].t, endedAt - 90 * MIN, 90, classes[0].loc));
+  out.push(ev('demo2_today', classes[2].t, Math.max(anchor + 3 * 3600e3, today + 20 * 3600e3), 90, classes[2].loc));
+  return out;
+}
+function seedDemoLogs() {
+  if (LS.get('demoSeeded', false)) return;
+  const samples = [
+    { learned: '바운스 다운/업 기본기, 롤링 응용', good: '다운 바운스 박자감이 안정됨', hard: '롤링할 때 상체가 따로 놀아요', feedback: '골반부터 시작해서 가슴으로 이어가기', condition: 4, satisfaction: 4, tags: ['바운스', '롤링'] },
+    { learned: '러닝맨, 크리스크로스 스텝', good: '스텝 순서 다 외움', hard: '빠른 템포에서 발이 꼬임', feedback: '무게중심을 앞쪽에 두기', condition: 3, satisfaction: 4, tags: ['스텝'] },
+    { learned: '암 롤 / 포즈 연결, 8카운트 루틴', good: '팔 각도가 깔끔해졌다는 피드백', hard: '포즈 후 다음 동작 연결이 끊김', feedback: '포즈는 짧고 강하게, 손끝까지', condition: 5, satisfaction: 5, tags: ['암롤', '포즈'] },
+    { learned: '후렴 안무 1~2절 (32카운트)', good: '표정 연기 연습 시작', hard: '웨이브 구간 템포를 못 따라감', feedback: '거울 보고 0.5배속으로 반복', condition: 3, satisfaction: 3, tags: ['안무'] },
+  ];
+  let k = 0;
+  for (const l of state.lessons) {
+    if (l.end > Date.now() - DAY || l.id.endsWith('_today')) continue;
+    if (l.classKey.startsWith('코레오')) continue; // 코레오는 기록 대기 상태로 남겨둠
+    const s = samples[k++ % samples.length];
+    state.db.records[l.id] = { meta: metaOf(l), log: { ...s, attended: true, links: '', writtenAt: l.end + 30 * MIN }, updatedAt: l.end + 30 * MIN };
+  }
+  // 오늘 수업에 대한 "지난 시간 작성한 계획" 예시
+  const today = state.lessonMap.get('demo0_today');
+  if (today) state.db.records[today.id] = { ...(state.db.records[today.id] || {}), meta: metaOf(today), plan: { goals: ['롤링할 때 골반→가슴 순서 의식하기', '바운스 유지하면서 팔 동작 얹기'], tasks: '거울 앞에서 롤링 10분', prep: '편한 운동화', updatedAt: Date.now() }, updatedAt: Date.now() };
+  LS.set('db', state.db);
+  LS.set('demoSeeded', true);
+}
+
+/* ───────────── refresh loop ───────────── */
+async function refresh({ quiet = false } = {}) {
+  if (state.mode === 'none' || state.loading) return;
+  state.loading = true;
+  if (!quiet) renderSyncIndicator();
+  try {
+    const raw = state.mode === 'demo' ? demoEvents() : await fetchGoogleEvents();
+    processEvents(raw);
+    if (state.mode === 'demo') seedDemoLogs();
+    if (state.mode === 'google' && state.settings.reminderEvents) {
+      const n = await syncReminderEvents();
+      if (n) processEvents(await fetchGoogleEvents());
+    }
+    state.error = null;
+    state.lastSync = Date.now();
+  } catch (e) {
+    console.error(e);
+    state.error = e.message;
+    if (!quiet) toast('캘린더를 불러오지 못했어요: ' + e.message, 'err');
+  } finally {
+    state.loading = false;
+  }
+  render({ soft: true });
+  checkEnded();
+}
+
+/* ───────────── notifications ───────────── */
+async function registerSW() {
+  if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
+  try {
+    await navigator.serviceWorker.register('sw.js');
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data?.type === 'nav' && e.data.url) location.hash = new URL(e.data.url, location.href).hash || '#/today';
+    });
+  } catch (e) { console.warn('SW 등록 실패', e); }
+}
+async function showSystemNotification(title, body, url, tag) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+  const opts = { body, tag, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', data: { url }, requireInteraction: true };
+  const reg = await navigator.serviceWorker?.getRegistration?.();
+  if (reg) await reg.showNotification(title, opts);
+  else new Notification(title, opts).onclick = () => { window.focus(); location.href = url; };
+  return true;
+}
+function checkEnded() {
+  const now = Date.now(), win = state.settings.notifyWindowMin * MIN;
+  const notified = new Set(LS.get('notified', []));
+  const fresh = state.lessons.filter((l) => l.end <= now && now - l.end < win && !hasLog(l) && !notified.has(l.id));
+  for (const l of fresh) {
+    notified.add(l.id);
+    showSystemNotification(`💃 ${l.name} 수업 끝!`, `${fmtRange(l)} · 지금 종료 기록을 남겨볼까요?`, appUrl('#/log/' + encodeURIComponent(l.id)), 'dl-' + l.id);
+  }
+  if (fresh.length && !location.hash.startsWith('#/log/')) openEndSheet(fresh[fresh.length - 1]);
+  LS.set('notified', [...notified].slice(-300));
+  updateBadge();
+}
+function updateBadge() {
+  const n = pendingSessions().length;
+  const b = $('#pendingBadge');
+  b.hidden = !n;
+  b.textContent = n;
+  navigator.setAppBadge?.(n).catch?.(() => {});
+}
+function openEndSheet(l) {
+  const el = $('#sheet');
+  el.innerHTML = `
+    <div class="sheet" role="dialog" aria-modal="true">
+      <div class="big">🎉</div>
+      <h2 style="margin:6px 0 4px">${esc(l.name)} 수업이 끝났어요</h2>
+      <p class="muted"><span class="chip" style="${gvar(l.genre)}">${esc(l.genre)}</span> ${fmtDate(l.start)} ${fmtRange(l)}</p>
+      <p class="muted small">기억이 생생할 때 오늘 배운 것과 다음 수업 계획을 남겨두세요.</p>
+      <div class="stack" style="margin-top:16px">
+        <a class="btn primary block" href="#/log/${encodeURIComponent(l.id)}" data-act="closeSheet">✍️ 지금 종료 기록 작성</a>
+        <button class="btn ghost block" data-act="closeSheet">나중에</button>
+      </div>
+    </div>`;
+  el.hidden = false;
+}
+
+/* ───────────── toast ───────────── */
+function toast(msg, kind = '') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + kind;
+  t.textContent = msg;
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), kind === 'err' ? 5000 : 2600);
+}
+
+/* ───────────── view helpers ───────────── */
+const genreChip = (g) => `<span class="chip" style="${gvar(g)}">${esc(g)}</span>`;
+const statusBadge = (s) => { const st = statusOf(s); return `<span class="status ${st}">${STATUS_LABEL[st]}</span>`; };
+const empty = (msg) => `<div class="empty">${msg}</div>`;
+function planPreview(plan, title = '🎯 이번 수업 계획') {
+  if (!plan || !(plan.goals?.length || plan.tasks || plan.prep)) return '';
+  return `<div class="plan-preview"><b>${title}</b>
+    ${plan.goals?.length ? `<ul>${plan.goals.map((g) => `<li>${esc(g)}</li>`).join('')}</ul>` : ''}
+    ${plan.tasks ? `<div class="tiny" style="margin-top:4px">🏠 ${esc(plan.tasks)}</div>` : ''}</div>`;
+}
+function sessionCard(s, { showDate = false } = {}) {
+  const st = statusOf(s);
+  const id = encodeURIComponent(s.id);
+  const plan = rec(s.id).plan;
+  const action = {
+    pending: `<a class="btn primary sm" href="#/log/${id}">✍️ 종료 기록 작성</a>`,
+    live: `<a class="btn sm" href="#/plan/${id}">계획 보기</a>`,
+    upcoming: `<a class="btn sm" href="#/plan/${id}">${plan ? '계획 수정' : '+ 수업 계획'}</a>`,
+    done: `<a class="btn sm" href="#/session/${id}">기록 보기</a>`,
+  }[st];
+  return `<article class="card session" style="${gvar(s.genre)}">
+    <div class="time"><b>${fmtTime(s.start)}</b><span class="tiny">${fmtTime(s.end)}</span></div>
+    <div class="bar"></div>
+    <div class="grow">
+      <div class="row wrap" style="gap:6px;margin-bottom:2px">${genreChip(s.genre)} ${statusBadge(s)}${showDate ? `<span class="tiny">${relDay(s.start)} · ${fmtDate(s.start)}</span>` : ''}</div>
+      <div class="title">${esc(s.name)}</div>
+      ${s.location ? `<div class="tiny">📍 ${esc(s.location)}</div>` : ''}
+      ${st !== 'done' ? planPreview(plan) : ''}
+      <div class="row wrap" style="margin-top:10px">${action}</div>
+    </div>
+  </article>`;
+}
+function ratingField(name, label, val, icons) {
+  return `<fieldset class="rating"><legend>${label}</legend><div class="opts">${[1, 2, 3, 4, 5].map((n) =>
+    `<label title="${n}"><input type="radio" name="${name}" value="${n}" ${+val === n ? 'checked' : ''}><span>${icons[n - 1]}</span></label>`).join('')}</div></fieldset>`;
+}
+
+/* ───────────── views ───────────── */
+function viewWelcome() {
+  const hasId = !!CFG.GOOGLE_CLIENT_ID;
+  return `<section class="welcome">
+    <div class="logo">💃</div>
+    <h1>DanceLog</h1>
+    <p class="muted">구글 캘린더 수업 일정을 기반으로<br>레슨이 끝나면 바로 기록하고, 다음 수업을 계획해요.</p>
+    <div class="btns">
+      <button class="btn primary block" data-act="connect" ${hasId ? '' : 'disabled'}>Google 캘린더 연결하기</button>
+      <button class="btn block" data-act="demo">데모 데이터로 둘러보기</button>
+      ${hasId ? '' : `<p class="tiny">Google 연결은 <code>config.js</code> 에 OAuth 클라이언트 ID를 넣은 뒤 사용할 수 있어요. (README 참고)</p>`}
+    </div>
+    <div class="feature-list small">
+      <div><span>📅</span><span>캘린더에 <b>[힙합] 기초반</b>처럼 장르 태그를 붙여 수업을 만들면 자동으로 불러와요.</span></div>
+      <div><span>🔔</span><span>수업이 끝나는 시각에 알림이 뜨고, 바로 종료 기록을 작성할 수 있어요.</span></div>
+      <div><span>🎯</span><span>종료 기록에서 쓴 다음 계획은 같은 수업의 다음 일정에 자동 연결돼요.</span></div>
+      <div><span>🗂️</span><span>장르별 · 수업별로 기록이 분리 보관되고, PC와 휴대폰에서 동기화돼요.</span></div>
+    </div>
+  </section>`;
+}
+
+function viewToday() {
+  const now = Date.now(), t0 = startOfDay(now), t1 = t0 + DAY;
+  const today = state.lessons.filter((l) => l.start >= t0 && l.start < t1);
+  const pending = pendingSessions().filter((l) => l.start < t0 || l.start >= t1);
+  const upcoming = state.lessons.filter((l) => l.start >= t1).slice(0, 4);
+  return `
+    <section class="hero row between">
+      <div><div class="eyebrow">${fmtDate(now, { year: 'numeric' })}</div><h1>오늘의 수업</h1></div>
+      <button class="btn ghost sm" data-act="refresh" id="syncBtn">${state.loading ? '<span class="spinner"></span>' : '↻'} 새로고침</button>
+    </section>
+    ${state.error ? `<div class="card warn small">⚠️ ${esc(state.error)} <button class="btn sm" data-act="reconnect">다시 연결</button></div>` : ''}
+    ${state.mode === 'demo' ? `<div class="card accent small">데모 모드예요. 실제 캘린더와 연결하려면 <a href="#/settings">설정</a>에서 Google 계정을 연결하세요.</div>` : ''}
+    <h2>오늘 · ${today.length}개</h2>
+    ${today.map((s) => sessionCard(s)).join('') || empty('오늘은 예정된 수업이 없어요 🛋️')}
+    ${pending.length ? `<h2>✍️ 아직 작성하지 않은 종료 기록</h2>${pending.map((s) => sessionCard(s, { showDate: true })).join('')}` : ''}
+    <h2>다가오는 수업</h2>
+    ${upcoming.map((s) => sessionCard(s, { showDate: true })).join('') || empty('예정된 수업이 없어요. 구글 캘린더에 <b>[장르] 수업명</b> 형식으로 일정을 만들어 보세요.')}
+  `;
+}
+
+function viewLog(id, q) {
+  const s = sessionById(id);
+  if (!s) return viewNotFound();
+  const r = rec(id), log = r.log || {}, plan = r.plan;
+  const next = findNext(s);
+  const nextPlan = next ? rec(next.id).plan : state.db.classPlans?.[s.classKey];
+  const prev = findPrevLogged(s);
+  const isGoogle = state.mode === 'google';
+  return `
+    <a class="btn ghost sm" href="#/today">← 돌아가기</a>
+    <section class="hero" style="margin-top:8px">
+      <div class="row wrap" style="gap:6px">${genreChip(s.genre)} ${statusBadge(s)}</div>
+      <h1 style="margin-top:6px">${esc(s.name)}</h1>
+      <div class="muted small">${fmtDate(s.start)} ${fmtRange(s)}${s.location ? ' · 📍 ' + esc(s.location) : ''}</div>
+    </section>
+    <form data-form="log" data-id="${esc(id)}">
+      ${plan?.goals?.length ? `
+        <div class="section-title">🎯 이번 수업 계획 점검</div>
+        <div class="card flat">
+          ${plan.goals.map((g, i) => `<label class="check"><input type="checkbox" name="goal_${i}" ${log.goalResults?.[i] ? 'checked' : ''}><span>${esc(g)}</span></label>`).join('')}
+          ${plan.tasks ? `<div class="tiny">🏠 수업 전 연습: ${esc(plan.tasks)}</div>` : ''}
+        </div>` : ''}
+      ${prev && !plan ? `<div class="card flat small"><b>지난 수업(${fmtDate(prev.start)}) 피드백</b><br><span class="muted">${nl2br(rec(prev.id).log.feedback || rec(prev.id).log.hard || '-')}</span></div>` : ''}
+
+      <div class="section-title">📝 오늘의 종료 기록</div>
+      <label class="check"><input type="checkbox" name="absent" ${log.attended === false ? 'checked' : ''}><span>결석했어요 <span class="tiny">(체크 시 출석 통계에서 제외)</span></span></label>
+      <label class="field"><span>오늘 배운 것 <em>곡 · 안무 · 동작 · 테크닉</em></span><textarea name="learned" placeholder="예) 바운스 다운/업, 롤링 응용 8카운트">${esc(log.learned)}</textarea></label>
+      <label class="field"><span>잘된 점</span><textarea name="good" rows="2">${esc(log.good)}</textarea></label>
+      <label class="field"><span>어려웠던 점 · 보완할 점</span><textarea name="hard" rows="2">${esc(log.hard)}</textarea></label>
+      <label class="field"><span>강사 피드백</span><textarea name="feedback" rows="2">${esc(log.feedback)}</textarea></label>
+      ${ratingField('condition', '컨디션', log.condition, ['😫', '😕', '😐', '🙂', '🔥'])}
+      ${ratingField('satisfaction', '만족도', log.satisfaction, ['1', '2', '3', '4', '5'])}
+      <label class="field"><span>영상 · 참고 링크 <em>한 줄에 하나</em></span><textarea name="links" rows="2" placeholder="https://...">${esc(log.links)}</textarea></label>
+      <label class="field"><span>키워드 <em>쉼표로 구분</em></span><input type="text" name="tags" value="${esc((log.tags || []).join(', '))}" placeholder="바운스, 롤링"></label>
+
+      <div class="section-title">➡️ 다음 수업 계획</div>
+      <div class="card accent small">
+        ${next ? `연동될 다음 수업: <b>${fmtDate(next.start)} ${fmtRange(next)}</b> (${relDay(next.start)})`
+               : `캘린더에 아직 다음 <b>${esc(s.name)}</b> 수업이 없어요. 계획은 저장해두었다가 다음 일정이 생기면 자동으로 연결돼요.`}
+      </div>
+      <label class="field"><span>다음 수업 목표 <em>한 줄에 하나 · 다음 기록 때 체크리스트로 나와요</em></span><textarea name="nGoals" placeholder="예) 롤링할 때 골반부터 시작하기">${esc((nextPlan?.goals || []).join('\n'))}</textarea></label>
+      <label class="field"><span>수업 전까지 연습할 것</span><textarea name="nTasks" rows="2">${esc(nextPlan?.tasks)}</textarea></label>
+      <label class="field"><span>준비물 · 메모</span><input type="text" name="nPrep" value="${esc(nextPlan?.prep)}"></label>
+      ${isGoogle && next ? `<label class="check"><input type="checkbox" name="toCal" ${state.settings.planToCalendar ? 'checked' : ''}><span>구글 캘린더의 다음 수업 일정 설명에도 계획 적기</span></label>` : ''}
+
+      <div class="sticky-actions">
+        <button class="btn primary grow" type="submit">저장하고 다음 수업 계획 보기 →</button>
+      </div>
+    </form>`;
+}
+
+function viewPlanList() {
+  const now = Date.now();
+  const upcoming = state.lessons.filter((l) => l.end > now && l.start < now + 30 * DAY);
+  const groups = new Map();
+  for (const l of upcoming) {
+    const k = startOfDay(l.start);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(l);
+  }
+  const withPlan = upcoming.filter((l) => rec(l.id).plan).length;
+  return `
+    <section class="hero"><div class="eyebrow">앞으로 30일</div><h1>수업 계획</h1>
+      <p class="muted small" style="margin-top:4px">${upcoming.length}개 수업 중 ${withPlan}개에 계획이 있어요.</p></section>
+    ${[...groups.entries()].map(([d, ls]) => `<h2>${relDay(d)} · ${fmtDate(d)}</h2>${ls.map((s) => sessionCard(s)).join('')}`).join('')
+      || empty('앞으로 30일 동안 예정된 수업이 없어요.')}`;
+}
+
+function viewPlanEdit(id, q) {
+  const s = sessionById(id);
+  if (!s) return viewNotFound();
+  const plan = rec(id).plan || {};
+  const prev = findPrevLogged(s);
+  const pl = prev ? rec(prev.id).log : null;
+  const fromLog = q.get('from') === 'log';
+  return `
+    <a class="btn ghost sm" href="#/plan">← 수업 계획</a>
+    ${fromLog ? `<div class="card accent small" style="margin-top:10px">✅ 종료 기록이 저장됐고, 아래 다음 수업 계획에 연동됐어요.</div>` : ''}
+    <section class="hero" style="margin-top:8px">
+      <div class="row wrap" style="gap:6px">${genreChip(s.genre)} ${statusBadge(s)} <span class="tiny">${relDay(s.start)}</span></div>
+      <h1 style="margin-top:6px">${esc(s.name)}</h1>
+      <div class="muted small">${fmtDate(s.start)} ${fmtRange(s)}${s.location ? ' · 📍 ' + esc(s.location) : ''}</div>
+    </section>
+    ${pl ? `
+      <div class="section-title">⏪ 지난 수업 기록 <span class="tiny" style="font-weight:400">${fmtDate(prev.start)}</span></div>
+      <div class="card flat small">
+        ${pl.learned ? `<dl class="kv"><dt>배운 것</dt><dd>${esc(pl.learned)}</dd></dl>` : ''}
+        ${pl.hard ? `<dl class="kv"><dt>어려웠던 점</dt><dd>${esc(pl.hard)}</dd></dl>` : ''}
+        ${pl.feedback ? `<dl class="kv"><dt>강사 피드백</dt><dd>${esc(pl.feedback)}</dd></dl>` : ''}
+        <a class="btn sm" href="#/session/${encodeURIComponent(prev.id)}">전체 기록 보기</a>
+      </div>` : ''}
+    <form data-form="plan" data-id="${esc(id)}">
+      <div class="section-title">🎯 이 수업의 계획</div>
+      <label class="field"><span>목표 <em>한 줄에 하나</em></span><textarea name="nGoals">${esc((plan.goals || []).join('\n'))}</textarea></label>
+      <label class="field"><span>수업 전까지 연습할 것</span><textarea name="nTasks" rows="2">${esc(plan.tasks)}</textarea></label>
+      <label class="field"><span>준비물 · 메모</span><input type="text" name="nPrep" value="${esc(plan.prep)}"></label>
+      ${state.mode === 'google' ? `<label class="check"><input type="checkbox" name="toCal" ${state.settings.planToCalendar ? 'checked' : ''}><span>구글 캘린더 일정 설명에도 계획 적기</span></label>` : ''}
+      <div class="sticky-actions">
+        <button class="btn primary grow" type="submit">계획 저장</button>
+        ${statusOf(s) !== 'upcoming' ? `<a class="btn" href="#/log/${encodeURIComponent(id)}">종료 기록</a>` : ''}
+      </div>
+    </form>`;
+}
+
+function archiveEntries() {
+  return Object.entries(state.db.records)
+    .filter(([, r]) => r.log && r.meta)
+    .map(([id, r]) => ({ id, ...r.meta, log: r.log, plan: r.plan }));
+}
+function viewArchive(q) {
+  const g = q.get('g') || '';
+  const term = (q.get('q') || '').trim().toLowerCase();
+  const all = archiveEntries();
+  const counts = {};
+  for (const e of all) counts[e.genre] = (counts[e.genre] || 0) + 1;
+  let list = g ? all.filter((e) => e.genre === g) : all;
+  if (term) list = list.filter((e) => JSON.stringify([e.name, e.genre, e.log]).toLowerCase().includes(term));
+  const classes = new Map();
+  for (const e of list) {
+    if (!classes.has(e.classKey)) classes.set(e.classKey, { name: e.name, genre: e.genre, items: [] });
+    classes.get(e.classKey).items.push(e);
+  }
+  const groups = [...classes.values()].map((c) => (c.items.sort((a, b) => b.start - a.start), c)).sort((a, b) => b.items[0].start - a.items[0].start);
+  const chipHref = (x) => `#/archive?${new URLSearchParams({ ...(x ? { g: x } : {}), ...(term ? { q: term } : {}) })}`;
+  return `
+    <section class="hero row between wrap">
+      <div><div class="eyebrow">장르별 · 수업별</div><h1>기록 보관함</h1></div>
+      <div class="row"><button class="btn sm" data-act="exportCsv">CSV</button><button class="btn sm" data-act="exportJson">백업</button></div>
+    </section>
+    <form data-form="search" style="margin:14px 0 10px"><input type="search" name="q" value="${esc(term)}" placeholder="🔍 동작, 피드백, 키워드 검색" data-g="${esc(g)}"></form>
+    <nav class="chips">
+      <a href="${chipHref('')}" class="${g ? '' : 'on'}">전체<small>${all.length}</small></a>
+      ${Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([x, n]) => `<a href="${chipHref(x)}" class="${g === x ? 'on' : ''}">${esc(x)}<small>${n}</small></a>`).join('')}
+    </nav>
+    ${groups.map((c) => {
+      const att = c.items.filter((e) => e.log.attended !== false);
+      const sats = att.map((e) => e.log.satisfaction).filter(Boolean);
+      const avg = sats.length ? (sats.reduce((a, b) => a + b, 0) / sats.length).toFixed(1) : '–';
+      return `<details class="class-group" ${groups.length <= 3 ? 'open' : ''}>
+        <summary class="row between">
+          <div class="grow"><div class="row" style="gap:6px">${genreChip(c.genre)}<b class="ellipsis">${esc(c.name)}</b></div>
+            <div class="tiny" style="margin-top:4px">출석 ${att.length}회 · 평균 만족도 ${avg} · 최근 ${fmtDate(c.items[0].start)}</div></div>
+          <span class="muted">▾</span>
+        </summary>
+        ${c.items.map((e) => `<a class="log-item" href="#/session/${encodeURIComponent(e.id)}">
+          <div class="row between"><b class="small">${fmtDate(e.start, { year: '2-digit' })}</b>
+            <span class="small">${e.log.attended === false ? '<span class="status upcoming">결석</span>' : `<span class="stars">${stars(e.log.satisfaction)}</span>`}</span></div>
+          <div class="small muted ellipsis">${esc(e.log.learned || e.log.good || '—')}</div>
+          ${e.log.tags?.length ? `<div class="tiny">${e.log.tags.map((t) => '#' + esc(t)).join(' ')}</div>` : ''}
+        </a>`).join('')}
+      </details>`;
+    }).join('') || empty(term ? '검색 결과가 없어요.' : '아직 작성한 기록이 없어요.')}`;
+}
+
+function viewSession(id) {
+  const s = sessionById(id);
+  if (!s) return viewNotFound();
+  const r = rec(id), log = r.log, plan = r.plan;
+  const next = findNext(s);
+  const kv = (k, v) => (v ? `<dl class="kv"><dt>${k}</dt><dd>${esc(v)}</dd></dl>` : '');
+  return `
+    <a class="btn ghost sm" href="javascript:history.back()">← 뒤로</a>
+    <section class="hero" style="margin-top:8px">
+      <div class="row wrap" style="gap:6px">${genreChip(s.genre)} ${statusBadge(s)}</div>
+      <h1 style="margin-top:6px">${esc(s.name)}</h1>
+      <div class="muted small">${fmtDate(s.start, { year: 'numeric' })} ${fmtRange(s)}${s.location ? ' · 📍 ' + esc(s.location) : ''}</div>
+    </section>
+    ${plan?.goals?.length ? `<div class="section-title">🎯 수업 계획 점검</div><div class="card flat">
+      ${plan.goals.map((g, i) => `<div class="check">${log?.goalResults?.[i] ? '✅' : '⬜️'} <span>${esc(g)}</span></div>`).join('')}</div>` : ''}
+    ${log ? `
+      <div class="section-title">📝 종료 기록</div>
+      <div class="card">
+        ${log.attended === false ? '<p><span class="status upcoming">결석</span></p>' : ''}
+        ${kv('배운 것', log.learned)}${kv('잘된 점', log.good)}${kv('어려웠던 점 · 보완할 점', log.hard)}${kv('강사 피드백', log.feedback)}
+        <div class="row" style="gap:24px">
+          <dl class="kv"><dt>컨디션</dt><dd class="stars">${stars(log.condition)}</dd></dl>
+          <dl class="kv"><dt>만족도</dt><dd class="stars">${stars(log.satisfaction)}</dd></dl>
+        </div>
+        ${log.links ? `<dl class="kv"><dt>링크</dt><dd>${lines(log.links).map((u) => /^https?:\/\//.test(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>` : esc(u)).join('<br>')}</dd></dl>` : ''}
+        ${log.tags?.length ? `<div class="tiny">${log.tags.map((t) => '#' + esc(t)).join(' ')}</div>` : ''}
+      </div>` : empty('아직 종료 기록이 없어요.')}
+    <div class="row wrap" style="margin-top:14px">
+      <a class="btn primary" href="#/log/${encodeURIComponent(id)}">${log ? '기록 수정' : '종료 기록 작성'}</a>
+      ${next ? `<a class="btn" href="#/plan/${encodeURIComponent(next.id)}">다음 수업 계획 (${fmtDate(next.start)})</a>` : ''}
+      ${s.htmlLink ? `<a class="btn ghost" href="${esc(s.htmlLink)}" target="_blank" rel="noopener">캘린더에서 열기 ↗</a>` : ''}
+      ${log ? `<button class="btn ghost danger" data-act="deleteLog" data-id="${esc(id)}">기록 삭제</button>` : ''}
+    </div>`;
+}
+
+function viewSettings() {
+  const s = state.settings;
+  const notifPerm = 'Notification' in window ? Notification.permission : 'unsupported';
+  const sw = (key, title, desc, disabled = false) => `<div class="switch-row"><div><b>${title}</b><div class="tiny">${desc}</div></div>
+    <label class="switch"><input type="checkbox" data-setting="${key}" ${s[key] ? 'checked' : ''} ${disabled ? 'disabled' : ''}><i></i></label></div>`;
+  const isG = state.mode === 'google';
+  return `
+    <section class="hero"><h1>설정</h1></section>
+
+    <div class="section-title">🔗 Google 계정</div>
+    <div class="card">
+      ${isG ? `<p>✅ Google 캘린더에 연결됨 <span class="tiny">· 기록 동기화: ${state.driveOk === false ? '⚠️ 이 기기에만 저장 중' : 'Google Drive 앱 데이터'}</span></p>
+        <label class="field"><span>수업 캘린더</span>
+          <select data-setting="calendarId">${(state.calendars.length ? state.calendars : [{ id: s.calendarId, summary: s.calendarId }])
+            .map((c) => `<option value="${esc(c.id)}" ${c.id === s.calendarId || (c.primary && s.calendarId === 'primary') ? 'selected' : ''}>${esc(c.summary)}${c.primary ? ' (기본)' : ''}</option>`).join('')}</select></label>
+        <div class="row wrap"><button class="btn sm" data-act="refresh">지금 동기화</button><button class="btn sm danger" data-act="disconnect">연결 해제</button></div>`
+      : `<p class="muted small">${state.mode === 'demo' ? '현재 데모 모드입니다.' : '연결되지 않음'}</p>
+        <div class="row wrap"><button class="btn primary sm" data-act="connect" ${CFG.GOOGLE_CLIENT_ID ? '' : 'disabled'}>Google 캘린더 연결</button>
+        ${state.mode === 'demo' ? '<button class="btn sm" data-act="exitDemo">데모 종료</button>' : '<button class="btn sm" data-act="demo">데모 모드</button>'}</div>
+        ${CFG.GOOGLE_CLIENT_ID ? '' : '<p class="tiny" style="margin-top:8px">config.js 에 GOOGLE_CLIENT_ID 를 먼저 설정하세요.</p>'}`}
+    </div>
+
+    <div class="section-title">📅 수업 인식 규칙</div>
+    <div class="card">
+      <label class="field"><span>어떤 일정을 수업으로 볼까요?</span>
+        <select data-setting="detect">
+          <option value="tag" ${s.detect === 'tag' ? 'selected' : ''}>장르 태그가 있는 일정만 (추천)</option>
+          <option value="all" ${s.detect === 'all' ? 'selected' : ''}>선택한 캘린더의 모든 일정 (댄스 전용 캘린더일 때)</option>
+        </select></label>
+      <div class="tiny">장르 인식 방법 (아래 중 하나)<br>
+        · 제목 앞 대괄호: <code>[힙합] 기초 그루브</code><br>
+        · 제목 해시태그: <code>기초 그루브 #힙합</code><br>
+        · 일정 설명에 한 줄: <code>장르: 힙합</code><br>
+        같은 장르 + 같은 수업명이면 같은 수업으로 묶여 기록과 계획이 연결돼요.</div>
+    </div>
+
+    <div class="section-title">🔔 수업 종료 알림</div>
+    <div class="card">
+      <div class="switch-row"><div><b>브라우저 알림</b><div class="tiny">앱이 열려 있거나 백그라운드에 있을 때 수업 종료 즉시 알림 · 상태: ${{ granted: '허용됨', denied: '차단됨(브라우저 설정에서 허용)', default: '미설정', unsupported: '미지원 브라우저' }[notifPerm]}</div></div>
+        ${notifPerm === 'granted' ? '<button class="btn sm" data-act="testNotif">테스트</button>' : `<button class="btn sm primary" data-act="askNotif" ${notifPerm === 'default' ? '' : 'disabled'}>허용</button>`}</div>
+      ${sw('reminderEvents', '캘린더 알림 일정 자동 생성 <span class="tiny">추천</span>', '수업 종료 시각에 "📝 수업 기록" 일정(알림 0분)을 캘린더에 자동 생성해요. 앱이 꺼져 있어도 휴대폰 캘린더 앱이 알림을 띄우고, 일정 속 링크로 바로 기록 화면이 열려요. (향후 14일)', !isG)}
+      <label class="field" style="margin-top:12px"><span>종료 후 알림 대상 시간</span>
+        <select data-setting="notifyWindowMin">${[60, 120, 240, 720].map((m) => `<option value="${m}" ${+s.notifyWindowMin === m ? 'selected' : ''}>종료 후 ${m / 60}시간 이내</option>`).join('')}</select></label>
+    </div>
+
+    <div class="section-title">🎯 계획 연동</div>
+    <div class="card">${sw('planToCalendar', '다음 수업 일정에 계획 적기 (기본값)', '저장한 계획을 다음 수업의 구글 캘린더 일정 설명에도 적어 캘린더 앱에서 바로 볼 수 있어요.', !isG)}</div>
+
+    <div class="section-title">💾 데이터</div>
+    <div class="card row wrap">
+      <button class="btn sm" data-act="exportJson">JSON 백업</button>
+      <button class="btn sm" data-act="exportCsv">CSV 내보내기</button>
+      <label class="btn sm">JSON 가져오기<input type="file" accept="application/json" data-act-change="importJson" hidden></label>
+    </div>
+    <p class="tiny" style="text-align:center;margin-top:20px">DanceLog · 기록은 이 기기와 본인 Google Drive(앱 전용 숨김 폴더)에만 저장됩니다.</p>`;
+}
+const viewNotFound = () => `<a class="btn ghost sm" href="#/today">← 오늘</a>${empty('수업을 찾을 수 없어요. 캘린더에서 삭제되었거나 조회 범위 밖일 수 있어요.<br><br><button class="btn sm" data-act="refresh">새로고침</button>')}`;
+
+/* ───────────── router & render ───────────── */
+function route() {
+  const h = location.hash.slice(1) || '/today';
+  const [path, qs] = h.split('?');
+  const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
+  return { parts, q: new URLSearchParams(qs || '') };
+}
+const isEditor = (parts) => (parts[0] === 'log' || parts[0] === 'plan') && parts[1];
+let lastRouteKey = '';
+function render({ soft = false } = {}) {
+  const { parts, q } = route();
+  const key = location.hash;
+  // 백그라운드 새로고침 때 작성 중인 폼을 지우지 않도록
+  if (soft && key === lastRouteKey && isEditor(parts) && document.querySelector('#app form')) { updateBadge(); return; }
+  lastRouteKey = key;
+  const app = $('#app');
+  const top = parts[0] || 'today';
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === (top === 'log' || top === 'session' ? 'today' : top)));
+  $('#nav').hidden = state.mode === 'none';
+  if (state.mode === 'none') { app.innerHTML = viewWelcome(); return; }
+  if (!state.lastSync && state.loading) { app.innerHTML = `<div class="empty"><span class="spinner"></span> 캘린더를 불러오는 중…</div>`; return; }
+  const v = {
+    today: () => viewToday(),
+    log: () => viewLog(parts[1], q),
+    plan: () => (parts[1] ? viewPlanEdit(parts[1], q) : viewPlanList()),
+    archive: () => viewArchive(q),
+    session: () => viewSession(parts[1]),
+    settings: () => viewSettings(),
+  }[top] || viewToday;
+  const y = soft ? window.scrollY : 0;
+  app.innerHTML = v();
+  window.scrollTo(0, y);
+  updateBadge();
+}
+function renderSyncIndicator() {
+  const b = $('#syncBtn');
+  if (b) b.innerHTML = '<span class="spinner"></span> 동기화 중';
+}
+
+/* ───────────── actions ───────────── */
+async function connectGoogle() {
+  try {
+    await requestToken('consent');
+    state.mode = 'google';
+    LS.set('mode', 'google');
+    LS.del('demoSeeded');
+    if (LS.get('wasDemo', false)) { state.db = { version: 1, records: {}, classPlans: {} }; LS.del('wasDemo'); }
+    render();
+    await Promise.all([fetchCalendars().catch(() => {}), syncDrive()]);
+    await refresh();
+    toast('Google 캘린더에 연결됐어요');
+    if ('Notification' in window && Notification.permission === 'default') setTimeout(() => toast('설정에서 알림을 허용하면 수업 종료 시 알려드려요'), 1500);
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const actions = {
+  connect: connectGoogle,
+  reconnect: async () => { try { await requestToken(''); state.error = null; await syncDrive(); await refresh(); } catch (e) { toast(e.message, 'err'); } },
+  demo: () => { state.mode = 'demo'; LS.set('mode', 'demo'); LS.set('wasDemo', true); location.hash = '#/today'; refresh(); },
+  exitDemo: () => {
+    if (!confirm('데모를 종료하고 데모 기록을 지울까요?')) return;
+    state.mode = 'none'; state.db = { version: 1, records: {}, classPlans: {} }; state.lessons = []; state.lessonMap = new Map();
+    ['mode', 'db', 'demoSeeded', 'demoAnchor', 'notified', 'wasDemo'].forEach(LS.del);
+    location.hash = ''; render();
+  },
+  disconnect: () => {
+    if (!confirm('Google 연결을 해제할까요? (Drive에 저장된 기록은 유지돼요)')) return;
+    if (state.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(state.token.access_token, () => {});
+    state.mode = 'none'; state.token = null; state.lessons = []; state.lessonMap = new Map();
+    ['mode', 'token'].forEach(LS.del);
+    location.hash = ''; render();
+  },
+  refresh: () => refresh(),
+  closeSheet: () => { $('#sheet').hidden = true; },
+  askNotif: async () => { await Notification.requestPermission(); render(); },
+  testNotif: () => showSystemNotification('💃 테스트 알림', '수업이 끝나면 이렇게 알려드려요.', appUrl('#/today'), 'dl-test'),
+  deleteLog: (el) => {
+    if (!confirm('이 수업의 종료 기록을 삭제할까요?')) return;
+    touch(el.dataset.id, { log: null });
+    toast('삭제했어요');
+    history.back();
+  },
+  exportJson: () => download(`dancelog-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(state.db, null, 2), 'application/json'),
+  exportCsv: () => {
+    const cols = ['날짜', '시간', '장르', '수업', '출석', '배운 것', '잘된 점', '어려웠던 점', '강사 피드백', '컨디션', '만족도', '링크', '키워드'];
+    const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = archiveEntries().sort((a, b) => a.start - b.start).map((e) => [
+      new Date(e.start).toLocaleDateString('ko-KR'), fmtRange(e), e.genre, e.name, e.log.attended === false ? '결석' : '출석',
+      e.log.learned, e.log.good, e.log.hard, e.log.feedback, e.log.condition, e.log.satisfaction, e.log.links, (e.log.tags || []).join(', '),
+    ].map(q).join(','));
+    download(`dancelog-${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + [cols.map(q).join(','), ...rows].join('\r\n'), 'text/csv');
+  },
+};
+document.addEventListener('click', (e) => {
+  if (e.target.id === 'sheet') { $('#sheet').hidden = true; return; }
+  const el = e.target.closest('[data-act]');
+  if (!el || !actions[el.dataset.act]) return;
+  if (el.tagName === 'BUTTON') e.preventDefault();
+  actions[el.dataset.act](el, e);
+});
+document.addEventListener('change', async (e) => {
+  const el = e.target;
+  if (el.dataset.actChange === 'importJson') {
+    try {
+      const data = JSON.parse(await el.files[0].text());
+      if (!data.records) throw new Error('DanceLog 백업 파일이 아니에요.');
+      state.db = mergeDb(state.db, data);
+      saveDb(); toast('가져오기 완료'); render();
+    } catch (err) { toast(err.message, 'err'); }
+    return;
+  }
+  const key = el.dataset.setting;
+  if (!key) return;
+  const prev = state.settings[key];
+  state.settings[key] = el.type === 'checkbox' ? el.checked : (typeof DEFAULT_SETTINGS[key] === 'number' ? +el.value : el.value);
+  saveSettings();
+  if (key === 'reminderEvents' && !el.checked && prev) {
+    if (confirm('이미 만들어진 미래의 "📝 수업 기록" 알림 일정도 캘린더에서 지울까요?')) {
+      try { const n = await removeAllReminderEvents(); toast(`알림 일정 ${n}개를 지웠어요`); } catch (err) { toast(err.message, 'err'); }
+    }
+  }
+  if (key === 'reminderEvents' && el.checked) toast('캘린더에 종료 알림 일정을 만드는 중…');
+  if (['calendarId', 'detect', 'reminderEvents'].includes(key)) await refresh();
+  else render({ soft: true });
+});
+
+function formSessionLog(fd, s) {
+  const plan = rec(s.id).plan;
+  return {
+    attended: !fd.get('absent'),
+    learned: fd.get('learned').trim(),
+    good: fd.get('good').trim(),
+    hard: fd.get('hard').trim(),
+    feedback: fd.get('feedback').trim(),
+    condition: +fd.get('condition') || null,
+    satisfaction: +fd.get('satisfaction') || null,
+    links: fd.get('links').trim(),
+    tags: String(fd.get('tags') || '').split(',').map((t) => t.trim().replace(/^#/, '')).filter(Boolean),
+    goalResults: (plan?.goals || []).map((_, i) => !!fd.get('goal_' + i)),
+    writtenAt: rec(s.id).log?.writtenAt || Date.now(),
+    editedAt: Date.now(),
+  };
+}
+function formPlan(fd, fromId) {
+  const plan = { goals: lines(fd.get('nGoals')), tasks: String(fd.get('nTasks') || '').trim(), prep: String(fd.get('nPrep') || '').trim(), fromEventId: fromId, updatedAt: Date.now() };
+  return plan.goals.length || plan.tasks || plan.prep ? plan : null;
+}
+async function savePlanFor(target, plan, toCal) {
+  touch(target.id, { meta: metaOf(target), plan });
+  if (toCal && state.mode === 'google') {
+    try { await writePlanToCalendar(target, plan); } catch (e) { toast('캘린더에 계획을 적지 못했어요: ' + e.message, 'err'); }
+  }
+}
+const forms = {
+  async log(f) {
+    const id = f.dataset.id, s = sessionById(id), fd = new FormData(f);
+    const btn = f.querySelector('[type=submit]');
+    btn.disabled = true;
+    touch(id, { meta: metaOf(s), log: formSessionLog(fd, s) });
+    const plan = formPlan(fd, id);
+    const next = findNext(s);
+    if (plan) {
+      if (next) await savePlanFor(next, plan, !!fd.get('toCal'));
+      else { (state.db.classPlans ||= {})[s.classKey] = plan; saveDb(); }
+    }
+    $('#sheet').hidden = true;
+    toast('종료 기록을 저장했어요 ✨');
+    location.hash = next ? `#/plan/${encodeURIComponent(next.id)}?from=log` : `#/session/${encodeURIComponent(id)}`;
+  },
+  async plan(f) {
+    const id = f.dataset.id, s = sessionById(id), fd = new FormData(f);
+    f.querySelector('[type=submit]').disabled = true;
+    const plan = formPlan(fd, rec(id).plan?.fromEventId || null) || { goals: [], tasks: '', prep: '', updatedAt: Date.now() };
+    await savePlanFor(s, plan, !!fd.get('toCal'));
+    toast('계획을 저장했어요');
+    location.hash = '#/plan';
+  },
+  search(f) {
+    const inp = f.querySelector('input');
+    const p = new URLSearchParams();
+    if (inp.dataset.g) p.set('g', inp.dataset.g);
+    if (inp.value.trim()) p.set('q', inp.value.trim());
+    location.hash = '#/archive?' + p;
+  },
+};
+document.addEventListener('submit', (e) => {
+  const f = e.target;
+  if (!f.dataset.form || !forms[f.dataset.form]) return;
+  e.preventDefault();
+  forms[f.dataset.form](f);
+});
+
+/* ───────────── boot ───────────── */
+window.addEventListener('hashchange', () => render());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (Date.now() - state.lastSync > 5 * MIN) refresh({ quiet: true }); else checkEnded();
+});
+setInterval(checkEnded, 20e3);                                  // 수업 종료 감지
+setInterval(() => document.visibilityState === 'visible' && refresh({ quiet: true }), 10 * MIN);
+
+(async function boot() {
+  registerSW();
+  render();
+  if (state.mode === 'demo') return refresh();
+  if (state.mode === 'google') {
+    if (!state.token || state.token.exp < Date.now()) {
+      // 토큰 만료: 사용자 동작 없이 팝업이 막힐 수 있어, 캐시된 기록으로 먼저 보여주고 재연결 버튼 제공
+      state.error = 'Google 로그인이 만료됐어요. 다시 연결해주세요.';
+      state.lastSync = 1;
+      render();
+      try { await requestToken(''); state.error = null; } catch { render(); return; }
+    }
+    fetchCalendars().catch(() => {});
+    await syncDrive();
+    refresh();
+  }
+})();

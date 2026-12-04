@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#6d28d9">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="DanceLog">
+  <title>DanceLog · 댄스 레슨 로그</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="layout">
+    <nav class="nav" id="nav">
+      <div class="brand"><span class="brand-mark">💃</span><span>DanceLog</span></div>
+      <a href="#/today" data-nav="today"><span class="ico">📅</span><span>오늘</span><b class="badge" id="pendingBadge" hidden></b></a>
+      <a href="#/plan" data-nav="plan"><span class="ico">🎯</span><span>수업 계획</span></a>
+      <a href="#/archive" data-nav="archive"><span class="ico">🗂️</span><span>기록 보관함</span></a>
+      <a href="#/settings" data-nav="settings"><span class="ico">⚙️</span><span>설정</span></a>
+    </nav>
+    <main id="app" class="main" aria-live="polite"></main>
+  </div>
+  <div id="toasts" class="toasts"></div>
+  <div id="sheet" class="sheet-wrap" hidden></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
