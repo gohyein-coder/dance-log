@@ -300,3 +300,14 @@ h2.band.band-today { background: var(--ink); color: var(--bg); }
 
 .past-pending { margin-top: 26px; }
 .past-pending > summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--ink-2); padding: 10px 0; }
+
+/* ── PC: 수업 카드를 2열로 배치해 빈 공간 줄이기 (휴대폰은 1열 그대로) ── */
+.session-grid > .card { margin-bottom: 12px; }
+@media (min-width: 900px) {
+  .session-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 12px; align-items: stretch; }
+  .session-grid > .card { margin-bottom: 0; }
+  .session-grid > .session { flex-direction: column; }
+  .session-grid > .session > .grow { display: flex; flex-direction: column; width: 100%; }
+  .session-grid > .session .row.wrap:last-child { margin-top: auto !important; padding-top: 10px; }
+  .main { max-width: 1000px; }
+}

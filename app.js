@@ -666,7 +666,7 @@ function viewToday() {
     const shown = limit ? list.slice(0, limit) : list;
     return `<section class="day-section">
       <h2 class="band band-${band}"><span>${title}</span><small>${list.length ? list.length + '개' : ''}</small></h2>
-      ${shown.map((x) => sessionCard(x, { band })).join('') || `<div class="empty slim">${emptyMsg}</div>`}
+      ${shown.length ? `<div class="session-grid">${shown.map((x) => sessionCard(x, { band })).join('')}</div>` : `<div class="empty slim">${emptyMsg}</div>`}
       ${limit && list.length > limit ? `<a class="btn ghost sm" href="#/plan">계획된 일정 ${list.length - limit}개 더 보기 →</a>` : ''}
     </section>`;
   };
@@ -682,7 +682,7 @@ function viewToday() {
     ${section('dayafter', '모레', on(2), '모레는 수업이 없어요')}
     ${section('planned', '계획된 일정', planned, '예정된 수업이 없어요. 구글 캘린더에 수업 일정을 만들어 보세요.', 6)}
     ${pastPending.length ? `<details class="past-pending"><summary>지난 수업 중 기록 안 한 수업 ${pastPending.length}개</summary>
-      ${pastPending.map((x) => sessionCard(x)).join('')}</details>` : ''}
+      <div class="session-grid">${pastPending.map((x) => sessionCard(x)).join('')}</div></details>` : ''}
   `;
 }
 
@@ -752,7 +752,7 @@ function viewPlanList() {
   return `
     <section class="hero"><div class="eyebrow">앞으로 30일</div><h1>수업 계획</h1>
       <p class="muted small" style="margin-top:4px">${upcoming.length}개 수업 중 ${withPlan}개에 계획이 있어요.</p></section>
-    ${[...groups.entries()].map(([w, ls]) => `<h2 class="week">${w}</h2>${ls.map((s) => sessionCard(s)).join('')}`).join('')
+    ${[...groups.entries()].map(([w, ls]) => `<h2 class="week">${w}</h2><div class="session-grid">${ls.map((s) => sessionCard(s)).join('')}</div>`).join('')
       || empty('앞으로 30일 동안 예정된 수업이 없어요.')}`;
 }
 
