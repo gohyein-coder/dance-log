@@ -47,7 +47,8 @@ const appUrl = (hash = '') => (CFG.APP_URL || location.origin + location.pathnam
 /* ───────────── state ───────────── */
 const DEFAULT_SETTINGS = {
   calendarIds: ['primary'], // 수업을 읽어올 캘린더들 (내 캘린더 + 공유받은 캘린더)
-  detect: 'tag',            // 'tag' = [장르] 태그가 있는 일정만 / 'all' = 선택 캘린더의 모든 일정
+  allCals: [],              // 모든 일정을 수업으로 볼 캘린더 (댄스 전용 캘린더)
+  genreWords: '걸스힙합, 힙합, 왁킹, 팝핀, 락킹, 하우스, 브레이킹, 크럼프, 보깅, 코레오, 안무, 재즈펑크, 재즈, 걸리시, 힐댄스, K-POP, 케이팝, 방송댄스, 현대무용, 발레, 스트릿, 텃팅, 살사, 바차타, 스윙, 라틴',
   notifyWindowMin: 240,     // 종료 후 몇 분까지 알림 대상으로 볼지
   reminderEvents: false,    // 캘린더에 종료 알림 일정 자동 생성
   planToCalendar: true,     // 다음 수업 일정 설명에 계획 기록
@@ -66,6 +67,11 @@ const saveSettings = () => LS.set('settings', state.settings);
 if (state.settings.calendarId) {
   if (!LS.get('settings', {}).calendarIds) state.settings.calendarIds = [state.settings.calendarId];
   delete state.settings.calendarId;
+  saveSettings();
+}
+if (state.settings.detect) { // 예전 전역 설정 → 캘린더별 설정
+  if (state.settings.detect === 'all') state.settings.allCals = [...state.settings.calendarIds];
+  delete state.settings.detect;
   saveSettings();
 }
 const calName = (id) => {
@@ -89,6 +95,11 @@ function parseTitle(summary, description) {
   if (m) return { genre: m[1], name: title.replace(m[0], '').replace(/\s+/g, ' ').trim() || m[1] };
   m = stripPlanBlock(description).replace(/<[^>]+>/g, '\n').match(/장르\s*[:：]\s*([^\n]+)/);
   if (m) return { genre: m[1].trim(), name: title };
+  // 제목에 장르 단어가 들어 있으면 자동 인식 (긴 단어 우선: 걸스힙합 > 힙합)
+  const words = String(state.settings.genreWords || '').split(',').map((w) => w.trim()).filter(Boolean).sort((a, b) => b.length - a.length);
+  const low = title.toLowerCase();
+  const w = words.find((x) => low.includes(x.toLowerCase()));
+  if (w) return { genre: w, name: title };
   return { genre: null, name: title };
 }
 function normEvent(e) {
@@ -155,7 +166,7 @@ function processEvents(raw) {
   const all = raw.filter((e) => e.status !== 'cancelled').map(normEvent);
   state.reminders = all.filter((e) => e.reminderFor);
   state.lessons = all
-    .filter((e) => !e.reminderFor && !e.allDay && (state.settings.detect === 'all' || e.hasTag))
+    .filter((e) => !e.reminderFor && !e.allDay && (e.hasTag || state.mode === 'demo' || state.settings.allCals.includes(e.calId)))
     .filter((e) => state.mode === 'demo' || state.settings.calendarIds.includes(e.calId))
     .sort((a, b) => a.start - b.start);
   state.lessonMap = new Map(state.lessons.map((l) => [l.id, l]));
@@ -821,7 +832,8 @@ function viewSettings() {
             const v = c.primary ? 'primary' : c.id;
             return `<label class="check"><input type="checkbox" data-cal="${esc(v)}" ${s.calendarIds.includes(v) || s.calendarIds.includes(c.id) ? 'checked' : ''}>
               <span><span style="color:${esc(c.backgroundColor || '#999')}">●</span> ${esc(c.primary ? c.summary + ' (내 기본 캘린더)' : c.summary)}
-              ${c.accessRole === 'reader' || c.accessRole === 'freeBusyReader' ? '<span class="tiny"> · 보기 전용(계획을 일정에 적을 수 없음)</span>' : ''}</span></label>`;
+              ${c.accessRole === 'reader' || c.accessRole === 'freeBusyReader' ? '<span class="tiny"> · 보기 전용(계획을 일정에 적을 수 없음)</span>' : ''}</span></label>
+              ${s.calendarIds.includes(v) ? `<label class="check tiny" style="padding:0 0 8px 28px"><input type="checkbox" data-allcal="${esc(v)}" ${s.allCals.includes(v) ? 'checked' : ''}><span>이 캘린더의 <b>모든 일정</b>을 수업으로 보기 <span class="muted">(댄스 전용 캘린더일 때)</span></span></label>` : ''}`;
           }).join('')}
           <div class="tiny">다른 Google 계정의 수업도 보려면, 그 계정의 구글 캘린더에서 이 계정으로 캘린더를 공유하세요. 공유받은 캘린더가 여기에 나타나요.</div>
         </div>
@@ -834,16 +846,14 @@ function viewSettings() {
 
     <div class="section-title">📅 수업 인식 규칙</div>
     <div class="card">
-      <label class="field"><span>어떤 일정을 수업으로 볼까요?</span>
-        <select data-setting="detect">
-          <option value="tag" ${s.detect === 'tag' ? 'selected' : ''}>장르 태그가 있는 일정만 (추천)</option>
-          <option value="all" ${s.detect === 'all' ? 'selected' : ''}>선택한 캘린더의 모든 일정 (댄스 전용 캘린더일 때)</option>
-        </select></label>
-      <div class="tiny">장르 인식 방법 (아래 중 하나)<br>
-        · 제목 앞 대괄호: <code>[힙합] 기초 그루브</code><br>
-        · 제목 해시태그: <code>기초 그루브 #힙합</code><br>
-        · 일정 설명에 한 줄: <code>장르: 힙합</code><br>
-        같은 장르 + 같은 수업명이면 같은 수업으로 묶여 기록과 계획이 연결돼요.</div>
+      <div class="tiny" style="margin-bottom:12px">아래 중 하나에 해당하면 수업으로 불러와요.<br>
+        · 위에서 <b>모든 일정을 수업으로</b> 체크한 캘린더의 일정<br>
+        · 제목에 장르 단어가 들어간 일정: <code>왁킹 루틴 클래스</code><br>
+        · 제목 앞 대괄호: <code>[힙합] 기초 그루브</code> · 해시태그: <code>기초 그루브 #힙합</code> · 설명에 <code>장르: 힙합</code><br>
+        장르를 못 찾은 일정은 <b>미분류</b>로 들어가요.</div>
+      <label class="field"><span>장르 단어 <em>쉼표로 구분 · 제목에 이 단어가 있으면 그 장르로 인식</em></span>
+        <textarea data-setting="genreWords" rows="2">${esc(s.genreWords)}</textarea></label>
+      <div class="tiny">        같은 장르 + 같은 수업명이면 같은 수업으로 묶여 기록과 계획이 연결돼요.</div>
     </div>
 
     <div class="section-title">🔔 수업 종료 알림</div>
@@ -1008,6 +1018,14 @@ document.addEventListener('change', async (e) => {
     await refresh();
     return;
   }
+  if (el.dataset.allcal !== undefined) {
+    const set = new Set(state.settings.allCals);
+    el.checked ? set.add(el.dataset.allcal) : set.delete(el.dataset.allcal);
+    state.settings.allCals = [...set];
+    saveSettings();
+    await refresh();
+    return;
+  }
   const key = el.dataset.setting;
   if (!key) return;
   const prev = state.settings[key];
@@ -1019,7 +1037,7 @@ document.addEventListener('change', async (e) => {
     }
   }
   if (key === 'reminderEvents' && el.checked) toast('캘린더에 종료 알림 일정을 만드는 중…');
-  if (['detect', 'reminderEvents'].includes(key)) await refresh();
+  if (['genreWords', 'reminderEvents'].includes(key)) await refresh();
   else render({ soft: true });
 });
 
