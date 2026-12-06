@@ -252,51 +252,51 @@ input[type=tel], input[type=email] {
 .contact-links { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .contact-links a { text-decoration: none; color: var(--accent); }
 
-/* ── date & time emphasis ── */
-.dtile {
-  flex: none; width: 58px; padding: 6px 0 7px; border-radius: 12px; text-align: center; line-height: 1.1;
-  background: var(--bg); border: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; gap: 2px;
-}
-.dtile .m { font-size: 11px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
-.dtile .d { font-size: 26px; font-weight: 800; letter-spacing: -1px; font-variant-numeric: tabular-nums; }
-.dtile .w { font-size: 12px; font-weight: 700; color: var(--ink-2); }
-.dtile.sat .d, .dtile.sat .w { color: #2563eb; }
-.dtile.sun .d, .dtile.sun .w { color: #dc2626; }
-.dtile.today { background: var(--accent); border-color: var(--accent); }
-.dtile.today .m, .dtile.today .d, .dtile.today .w { color: var(--accent-ink); }
-.dtile.sm { width: 48px; padding: 4px 0 5px; border-radius: 10px; }
-.dtile.sm .d { font-size: 20px; }
-.dtile.sm .m, .dtile.sm .w { font-size: 10px; }
-.dtile.lg { width: 72px; padding: 8px 0 9px; border-radius: 14px; }
-.dtile.lg .d { font-size: 34px; }
-.dtile.lg .m, .dtile.lg .w { font-size: 13px; }
-@media (prefers-color-scheme: dark) {
-  .dtile.sat .d, .dtile.sat .w { color: #60a5fa; }
-  .dtile.sun .d, .dtile.sun .w { color: #f87171; }
-}
+/* ── one-line date:  D-3 · 12.09 · 수요일 · 20:00–21:20 ── */
+.when-line { display: flex; align-items: center; flex-wrap: wrap; row-gap: 2px; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.when-line > span + span::before { content: ""; display: inline-block; width: 1px; height: 12px; background: currentColor; opacity: .25; margin: 0 8px; vertical-align: middle; }
+.when-line .dl { padding: 1px 7px; border-radius: 6px; font-size: 13px; font-weight: 800; background: var(--bg); color: var(--ink-2); border: 1px solid var(--line); }
+.when-line .dl + span::before { display: none; }
+.when-line .dl { margin-right: 8px; }
+.when-line .dl.now { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.when-line .dl.soon { background: color-mix(in srgb, var(--live) 12%, transparent); color: var(--live); border-color: transparent; }
+.when-line .dl.past { color: var(--ink-3); }
+.when-line .wd.sat { color: #2563eb; }
+.when-line .wd.sun { color: #dc2626; }
+.when-line .tm { font-weight: 800; }
+.when-line.lg { font-size: 18px; margin-top: 8px; }
+.when-line.lg .dl { font-size: 14px; }
+.when-line.sm { font-size: 14px; }
+@media (prefers-color-scheme: dark) { .when-line .wd.sat { color: #60a5fa; } .when-line .wd.sun { color: #f87171; } }
 
-.when-time { font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -0.3px; display: inline-flex; align-items: baseline; flex-wrap: wrap; }
-.when-time .sep { margin: 0 3px; color: var(--ink-3); font-weight: 500; }
-.when-time .dur { margin-left: 8px; font-size: 12px; font-weight: 600; color: var(--ink-3); letter-spacing: 0; }
-.when-time.big { font-size: 24px; }
-.when-time.sm { font-size: 15px; }
-.rel {
-  display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 800;
-  background: var(--bg); color: var(--ink-2); border: 1px solid var(--line); white-space: nowrap; vertical-align: middle;
-}
-.rel.now { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.rel.soon { background: color-mix(in srgb, var(--live) 12%, transparent); color: var(--live); border-color: transparent; }
-.rel.past { color: var(--ink-3); }
-
-.when-block { display: flex; gap: 14px; align-items: center; margin-top: 12px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
-.when-date { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.when-date.sm { font-size: 15px; }
-.sheet .when-block { background: var(--bg); }
-
-.today-date { font-size: 26px; letter-spacing: -0.5px; }
+.today-date { font-size: 24px; }
 h2.week { display: flex; align-items: baseline; gap: 8px; font-size: 18px; padding-bottom: 6px; border-bottom: 2px solid var(--ink); }
 h2.week .range { font-size: 13px; font-weight: 600; color: var(--ink-3); }
-
-.log-item { display: flex; gap: 12px; align-items: center; }
-.note-date { display: flex; align-items: center; gap: 8px; font-size: 15px; font-variant-numeric: tabular-nums; }
 .note-card .note-date { padding-bottom: 8px; border-bottom: 1px dashed var(--line); }
+
+/* ── today page: 오늘 / 내일 / 모레 / 계획된 일정 bands ── */
+.session { border-left: 4px solid hsl(var(--gh) 70% 58%); }
+.session .title { margin-top: 4px; }
+.session .meta-row { margin-top: 6px; }
+.day-section { --band: #64748b; }
+h2.band { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; border-radius: 10px; color: #fff; background: var(--band); font-size: 16px; margin: 24px 0 10px; }
+h2.band small { font-size: 13px; font-weight: 600; opacity: .85; }
+.band-today { --band: var(--accent); }
+.band-tomorrow { --band: #ea580c; }
+.band-dayafter { --band: #0891b2; }
+.band-planned { --band: #64748b; }
+.session[class*="band-"] { border-left-color: var(--band); }
+.empty.slim { padding: 12px; font-size: 14px; }
+
+/* 오늘: 색 반전 강조 */
+.session.band-today { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 35%, transparent); }
+.session.band-today .tiny, .session.band-today .muted { color: inherit; opacity: .85; }
+.session.band-today .when-line .dl { background: var(--accent-ink); color: var(--accent); border-color: transparent; }
+.session.band-today .when-line .wd { color: inherit !important; }
+.session.band-today .chip, .session.band-today .status { background: color-mix(in srgb, var(--accent-ink) 20%, transparent); color: inherit; }
+.session.band-today .plan-preview { background: color-mix(in srgb, var(--accent-ink) 14%, transparent); }
+.session.band-today .btn { background: var(--accent-ink); color: var(--accent); border-color: transparent; }
+h2.band.band-today { background: var(--ink); color: var(--bg); }
+
+.past-pending { margin-top: 26px; }
+.past-pending > summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--ink-2); padding: 10px 0; }

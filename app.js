@@ -534,7 +534,7 @@ function openEndSheet(l) {
     <div class="sheet" role="dialog" aria-modal="true">
       <div class="big">🎉</div>
       <h2 style="margin:6px 0 4px">${esc(l.name)} 수업이 끝났어요</h2>
-      <div style="margin:10px 0">${whenBlock(l)}</div>
+      <div style="margin:10px 0">${whenLine(l, 'lg')}</div>
       <p class="muted small">기억이 생생할 때 수업 내용과 다음 수업 계획을 남겨두세요.</p>
       <div class="stack" style="margin-top:16px">
         <a class="btn primary block" href="#/log/${encodeURIComponent(l.id)}" data-act="closeSheet">✍️ 지금 종료 기록 작성</a>
@@ -581,24 +581,17 @@ const dayDiff = (t) => Math.round((startOfDay(t) - startOfDay(Date.now())) / DAY
 const fmtLong = (t) => { const d = new Date(t); return `${d.getMonth() + 1}월 ${d.getDate()}일 ${WD[d.getDay()]}요일`; };
 const fmtShort = (t) => { const d = new Date(t); const y = d.getFullYear() !== new Date().getFullYear() ? `${String(d.getFullYear()).slice(2)}.` : ''; return `${y}${d.getMonth() + 1}.${String(d.getDate()).padStart(2, '0')} (${WD[d.getDay()]})`; };
 const fmtDur = (s) => { const m = Math.round((s.end - s.start) / MIN); const h = Math.floor(m / 60); return h ? `${h}시간${m % 60 ? ' ' + (m % 60) + '분' : ''}` : `${m}분`; };
-// 달력 모양 날짜 타일 (토=파랑, 일=빨강, 오늘=강조)
-function dateTile(t, size = '') {
-  const d = new Date(t), w = d.getDay();
-  const yy = d.getFullYear() !== new Date().getFullYear() ? `'${String(d.getFullYear()).slice(2)} ` : '';
-  return `<div class="dtile ${size} ${w === 0 ? 'sun' : w === 6 ? 'sat' : ''} ${dayDiff(t) === 0 ? 'today' : ''}">
-    <span class="m">${yy}${d.getMonth() + 1}월</span><b class="d">${d.getDate()}</b><span class="w">${WD[w]}</span></div>`;
+// 한 줄 날짜 표시:  D-3 · 12.09 · 수요일 · 20:00–21:20
+const dLabel = (t) => { const n = dayDiff(t); return n === 0 ? 'D-DAY' : n > 0 ? `D-${n}` : `D+${-n}`; };
+function dateParts(t, { noD = false } = {}) {
+  const d = new Date(t), w = d.getDay(), n = dayDiff(t);
+  const y = d.getFullYear() !== new Date().getFullYear() ? `${String(d.getFullYear()).slice(2)}.` : '';
+  return `${noD ? '' : `<span class="dl ${n === 0 ? 'now' : n > 0 && n <= 3 ? 'soon' : n < 0 ? 'past' : ''}">${dLabel(t)}</span>`}`
+    + `<span class="dt">${y}${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}</span>`
+    + `<span class="wd ${w === 0 ? 'sun' : w === 6 ? 'sat' : ''}">${WD[w]}요일</span>`;
 }
-// 오늘 / 내일 / D-3 / 3일 전
-function relPill(t) {
-  const n = dayDiff(t);
-  const label = n === 0 ? '오늘' : n === 1 ? '내일' : n === -1 ? '어제' : n > 0 ? `D-${n}` : `${-n}일 전`;
-  return `<span class="rel ${n === 0 ? 'now' : n > 0 && n <= 3 ? 'soon' : n < 0 ? 'past' : ''}">${label}</span>`;
-}
-const timeLine = (s, big = false) => `<div class="when-time ${big ? 'big' : ''}">${fmtTime(s.start)}<span class="sep">–</span>${fmtTime(s.end)}<span class="dur">${fmtDur(s)}</span></div>`;
-function whenBlock(s, extra = '') {
-  return `<div class="when-block">${dateTile(s.start, 'lg')}
-    <div class="grow"><div class="when-date">${fmtLong(s.start)} ${relPill(s.start)}</div>${timeLine(s, true)}${extra}</div></div>`;
-}
+const whenLine = (s, cls = '', opt = {}) =>
+  `<div class="when-line ${cls}">${dateParts(s.start, opt)}<span class="tm">${fmtTime(s.start)}–${fmtTime(s.end)}</span></div>`;
 function weekLabel(t) {
   const monday = (x) => { const d = new Date(startOfDay(x)); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return +d; };
   const w = Math.round((monday(t) - monday(Date.now())) / (7 * DAY));
@@ -617,7 +610,7 @@ function planPreview(plan, title = '🎯 이번 수업 계획') {
     ${plan.goals?.length ? `<ul>${plan.goals.map((g) => `<li>${esc(g)}</li>`).join('')}</ul>` : ''}
     ${plan.tasks ? `<div class="tiny" style="margin-top:4px">🏠 ${esc(plan.tasks)}</div>` : ''}</div>`;
 }
-function sessionCard(s, { showDate = false } = {}) {
+function sessionCard(s, { band = '' } = {}) {
   const st = statusOf(s);
   const id = encodeURIComponent(s.id);
   const plan = rec(s.id).plan;
@@ -628,10 +621,9 @@ function sessionCard(s, { showDate = false } = {}) {
     done: `<a class="btn sm" href="#/session/${id}">기록 보기</a>`,
   }[st];
   const pl = suggestPlace(s);
-  return `<article class="card session" style="${gvar(s.genre)}">
-    ${dateTile(s.start)}
+  return `<article class="card session ${band ? 'band-' + band : ''}" style="${gvar(s.genre)}">
     <div class="grow">
-      <div class="when-row">${relPill(s.start)}${timeLine(s)}</div>
+      ${whenLine(s)}
       <div class="title">${esc(s.name)}</div>
       <div class="meta-row">${genreChip(s.genre)} ${statusBadge(s)}${pl ? `<span class="tiny">📍 ${esc(pl)}</span>` : ''}${multiCal() ? `<span class="tiny">📅 ${esc(calName(s.calId))}</span>` : ''}</div>
       ${st !== 'done' ? planPreview(plan) : ''}
@@ -666,22 +658,31 @@ function viewWelcome() {
 }
 
 function viewToday() {
-  const now = Date.now(), t0 = startOfDay(now), t1 = t0 + DAY;
-  const today = state.lessons.filter((l) => l.start >= t0 && l.start < t1);
-  const pending = pendingSessions().filter((l) => l.start < t0 || l.start >= t1);
-  const upcoming = state.lessons.filter((l) => l.start >= t1).slice(0, 4);
+  const now = Date.now();
+  const on = (n) => state.lessons.filter((l) => dayDiff(l.start) === n);
+  const planned = state.lessons.filter((l) => dayDiff(l.start) > 2);
+  const pastPending = pendingSessions().filter((l) => dayDiff(l.start) < 0);
+  const section = (band, title, list, emptyMsg, limit) => {
+    const shown = limit ? list.slice(0, limit) : list;
+    return `<section class="day-section">
+      <h2 class="band band-${band}"><span>${title}</span><small>${list.length ? list.length + '개' : ''}</small></h2>
+      ${shown.map((x) => sessionCard(x, { band })).join('') || `<div class="empty slim">${emptyMsg}</div>`}
+      ${limit && list.length > limit ? `<a class="btn ghost sm" href="#/plan">계획된 일정 ${list.length - limit}개 더 보기 →</a>` : ''}
+    </section>`;
+  };
   return `
     <section class="hero row between">
-      <div><div class="eyebrow">오늘의 수업 · ${new Date(now).getFullYear()}</div><h1 class="today-date">${fmtLong(now)}</h1></div>
+      <div><div class="eyebrow">오늘의 수업</div><h1 class="today-date">${fmtLong(now)}</h1></div>
       <button class="btn ghost sm" data-act="refresh" id="syncBtn">${state.loading ? '<span class="spinner"></span>' : '↻'} 새로고침</button>
     </section>
     ${state.error ? `<div class="card warn small">⚠️ ${esc(state.error)} <button class="btn sm" data-act="reconnect">다시 연결</button></div>` : ''}
     ${state.mode === 'demo' ? `<div class="card accent small">데모 모드예요. 실제 캘린더와 연결하려면 <a href="#/settings">설정</a>에서 Google 계정을 연결하세요.</div>` : ''}
-    <h2>오늘 · ${today.length}개</h2>
-    ${today.map((s) => sessionCard(s)).join('') || empty('오늘은 예정된 수업이 없어요 🛋️')}
-    ${pending.length ? `<h2>✍️ 아직 작성하지 않은 종료 기록</h2>${pending.map((s) => sessionCard(s, { showDate: true })).join('')}` : ''}
-    <h2>다가오는 수업</h2>
-    ${upcoming.map((s) => sessionCard(s, { showDate: true })).join('') || empty('예정된 수업이 없어요. 구글 캘린더에 <b>[장르] 수업명</b> 형식으로 일정을 만들어 보세요.')}
+    ${section('today', '오늘', on(0), '오늘은 수업이 없어요 🛋️')}
+    ${section('tomorrow', '내일', on(1), '내일은 수업이 없어요')}
+    ${section('dayafter', '모레', on(2), '모레는 수업이 없어요')}
+    ${section('planned', '계획된 일정', planned, '예정된 수업이 없어요. 구글 캘린더에 수업 일정을 만들어 보세요.', 6)}
+    ${pastPending.length ? `<details class="past-pending"><summary>지난 수업 중 기록 안 한 수업 ${pastPending.length}개</summary>
+      ${pastPending.map((x) => sessionCard(x)).join('')}</details>` : ''}
   `;
 }
 
@@ -698,7 +699,7 @@ function viewLog(id, q) {
     <section class="hero" style="margin-top:8px">
       <div class="row wrap" style="gap:6px">${genreChip(s.genre)} ${statusBadge(s)}</div>
       <h1 style="margin-top:6px">${esc(s.name)}</h1>
-      ${whenBlock(s)}
+      ${whenLine(s, 'lg')}
     </section>
     <form data-form="log" data-id="${esc(id)}">${placeDatalist()}
       ${plan?.goals?.length ? `
@@ -723,7 +724,7 @@ function viewLog(id, q) {
 
       <div class="section-title">➡️ 다음 수업 계획</div>
       <div class="card accent small">
-        ${next ? `<div class="row" style="gap:12px">${dateTile(next.start, 'sm')}<div><div class="tiny">연동될 다음 수업</div><div class="when-date sm">${fmtLong(next.start)} ${relPill(next.start)}</div>${timeLine(next)}</div></div>`
+        ${next ? `<div class="tiny">연동될 다음 수업</div>${whenLine(next)}`
                : `캘린더에 아직 다음 <b>${esc(s.name)}</b> 수업이 없어요. 계획은 저장해두었다가 다음 일정이 생기면 자동으로 연결돼요.`}
       </div>
       ${placeField('nPlace', nextPlan?.place || log.place || suggestPlace(s), '다음 수업 장소')}
@@ -768,7 +769,7 @@ function viewPlanEdit(id, q) {
     <section class="hero" style="margin-top:8px">
       <div class="row wrap" style="gap:6px">${genreChip(s.genre)} ${statusBadge(s)}</div>
       <h1 style="margin-top:6px">${esc(s.name)}</h1>
-      ${whenBlock(s)}
+      ${whenLine(s, 'lg')}
     </section>
     ${pl ? `
       <div class="section-title">⏪ 지난 수업 기록 <span class="tiny" style="font-weight:400">${fmtDate(prev.start)}</span></div>
@@ -834,9 +835,8 @@ function viewArchive(q) {
           <span class="muted">▾</span>
         </summary>
         ${c.items.map((e) => `<a class="log-item" href="#/session/${encodeURIComponent(e.id)}">
-          ${dateTile(e.start, 'sm')}
           <div class="grow" style="min-width:0">
-            <div class="row between"><span class="when-time sm">${fmtTime(e.start)}<span class="sep">–</span>${fmtTime(e.end)}</span>
+            <div class="row between">${whenLine(e, 'sm', { noD: true })}
               <span class="small">${e.log.attended === false ? '<span class="status upcoming">결석</span>' : `<span class="stars">${stars(e.log.satisfaction)}</span>`}</span></div>
             <div class="small ellipsis">${esc(e.log.learned || e.log.good || '—')}</div>
             ${e.log.tags?.length ? `<div class="tiny">${e.log.tags.map((t) => '#' + esc(t)).join(' ')}</div>` : ''}
@@ -857,7 +857,7 @@ function viewSession(id) {
     <section class="hero" style="margin-top:8px">
       <div class="row wrap" style="gap:6px">${genreChip(s.genre)} ${statusBadge(s)}</div>
       <h1 style="margin-top:6px">${esc(s.name)}</h1>
-      ${whenBlock(s, suggestPlace(s) ? `<div class="tiny" style="margin-top:4px">📍 ${esc(suggestPlace(s))}</div>` : '')}
+      ${whenLine(s, 'lg')}${suggestPlace(s) ? `<div class="tiny" style="margin-top:4px">📍 ${esc(suggestPlace(s))}</div>` : ''}
     </section>
     ${plan?.tasks ? `<div class="section-title">🏠 수업 전 연습</div><div class="card flat small" style="white-space:pre-wrap">${plan.tasksDone ? '✅ ' : ''}${esc(plan.tasks)}</div>` : ''}
     ${plan?.goals?.length ? `<div class="section-title">🎯 수업 계획 점검</div><div class="card flat">
@@ -947,7 +947,7 @@ function viewSettings() {
 function noteMeta(e) {
   return `<div class="note-meta">${genreChip(e.genre)}<span class="ellipsis">${esc(e.name)}</span></div>`;
 }
-const noteDate = (t, extra = '') => `<div class="note-date"><b>${fmtShort(t)}</b>${relPill(t)}${extra}</div>`;
+const noteDate = (t, extra = '') => `<div class="note-date when-line sm">${dateParts(t)}${extra}</div>`;
 function filterBar(base, all, g, term, placeholder) {
   const counts = {};
   for (const e of all) counts[e.genre] = (counts[e.genre] || 0) + 1;
@@ -990,7 +990,7 @@ function practiceEntries() {
 function practiceCard(e) {
   const t0 = startOfDay(Date.now());
   return `<div class="card note-card ${e.done ? 'done' : ''}" style="${gvar(e.genre)}">
-    ${e.scheduled ? noteDate(e.start, e.end ? `<span class="tiny">${fmtTime(e.start)} 수업</span>` : '') : '<div class="note-date"><b>다음 일정 미정</b></div>'}
+    ${e.scheduled ? noteDate(e.start, e.end ? `<span class="tm">${fmtTime(e.start)}</span>` : '') : '<div class="note-date"><b>다음 일정 미정</b></div>'}
     <label class="check" style="padding:0">
       <input type="checkbox" data-act-change="togglePractice" data-key="${esc(e.key)}" ${e.done ? 'checked' : ''}>
       <div class="note-body grow">${esc(e.tasks)}</div>
