@@ -301,6 +301,7 @@ async function gfetch(url, opts = {}, retry = true) {
 async function fetchCalendars() {
   const r = await gfetch(`${CAL_API}/users/me/calendarList?minAccessRole=reader&fields=items(id,summary,primary,backgroundColor,accessRole)`);
   state.calendars = r.items || [];
+  state.calendarsAt = Date.now();
 }
 async function fetchGoogleEvents() {
   const s = state.settings, now = Date.now();
@@ -824,7 +825,7 @@ function viewSettings() {
           }).join('')}
           <div class="tiny">다른 Google 계정의 수업도 보려면, 그 계정의 구글 캘린더에서 이 계정으로 캘린더를 공유하세요. 공유받은 캘린더가 여기에 나타나요.</div>
         </div>
-        <div class="row wrap"><button class="btn sm" data-act="refresh">지금 동기화</button><button class="btn sm danger" data-act="disconnect">연결 해제</button></div>`
+        <div class="row wrap"><button class="btn sm" data-act="reloadCals">캘린더 목록 새로고침</button><button class="btn sm" data-act="refresh">지금 동기화</button><button class="btn sm danger" data-act="disconnect">연결 해제</button></div>`
       : `<p class="muted small">${state.mode === 'demo' ? '현재 데모 모드입니다.' : '연결되지 않음'}</p>
         <div class="row wrap"><button class="btn primary sm" data-act="connect" ${CFG.GOOGLE_CLIENT_ID ? '' : 'disabled'}>Google 캘린더 연결</button>
         ${state.mode === 'demo' ? '<button class="btn sm" data-act="exitDemo">데모 종료</button>' : '<button class="btn sm" data-act="demo">데모 모드</button>'}</div>
@@ -894,7 +895,14 @@ function render({ soft = false } = {}) {
     plan: () => (parts[1] ? viewPlanEdit(parts[1], q) : viewPlanList()),
     archive: () => viewArchive(q),
     session: () => viewSession(parts[1]),
-    settings: () => viewSettings(),
+    settings: () => {
+      // 설정을 열 때 캘린더 목록을 다시 불러와 새로 공유받은 캘린더를 보여줌
+      if (state.mode === 'google' && Date.now() - (state.calendarsAt || 0) > 15e3) {
+        state.calendarsAt = Date.now();
+        fetchCalendars().then(() => location.hash.startsWith('#/settings') && render({ soft: true })).catch(() => {});
+      }
+      return viewSettings();
+    },
   }[top] || viewToday;
   const y = soft ? window.scrollY : 0;
   app.innerHTML = v();
@@ -948,6 +956,10 @@ const actions = {
     location.hash = ''; render();
   },
   refresh: () => refresh(),
+  reloadCals: async () => {
+    try { await fetchCalendars(); render({ soft: true }); toast(`캘린더 ${state.calendars.length}개를 불러왔어요`); }
+    catch (e) { toast(e.message, 'err'); }
+  },
   closeSheet: () => { $('#sheet').hidden = true; },
   askNotif: async () => { await Notification.requestPermission(); render(); },
   testNotif: () => showSystemNotification('💃 테스트 알림', '수업이 끝나면 이렇게 알려드려요.', appUrl('#/today'), 'dl-test'),
