@@ -64,6 +64,35 @@ const state = {
   loading: false, lastSync: 0, error: null, driveId: null, driveOk: null,
 };
 const saveSettings = () => LS.set('settings', state.settings);
+// PC·휴대폰이 같이 쓰는 설정 (Drive로 동기화)
+const SHARED_KEYS = ['calendarIds', 'allCals', 'genreWords', 'planToCalendar', 'reminderEvents', 'notifyWindowMin'];
+const pickShared = () => Object.fromEntries(SHARED_KEYS.map((k) => [k, state.settings[k]]));
+function saveSharedSettings() {
+  saveSettings();
+  const at = Date.now();
+  LS.set('settingsAt', at);
+  state.db.settings = { data: pickShared(), updatedAt: at };
+  saveDb();
+}
+// 처음 동기화할 때: 기본값 그대로인 기기보다 설정을 바꿔둔 기기가 우선
+function ensureLocalSettings() {
+  if (state.db.settings) return;
+  const defaults = Object.fromEntries(SHARED_KEYS.map((k) => [k, DEFAULT_SETTINGS[k]]));
+  const custom = JSON.stringify(pickShared()) !== JSON.stringify(defaults);
+  const at = LS.get('settingsAt', 0) || (custom ? 2 : 1);
+  LS.set('settingsAt', at);
+  state.db.settings = { data: pickShared(), updatedAt: at };
+}
+// Drive에서 받은 설정이 이 기기 설정보다 최신이면 적용
+function applyRemoteSettings() {
+  const r = state.db.settings;
+  if (!r) return false;
+  if ((r.updatedAt || 0) <= LS.get('settingsAt', 0)) return false;
+  Object.assign(state.settings, r.data);
+  saveSettings();
+  LS.set('settingsAt', r.updatedAt);
+  return true;
+}
 // 예전 버전(캘린더 1개) 설정 이전
 if (state.settings.calendarId) {
   if (!LS.get('settings', {}).calendarIds) state.settings.calendarIds = [state.settings.calendarId];
@@ -210,6 +239,9 @@ function mergeDb(a, b) {
   for (const [id, r] of Object.entries(b.records || {})) {
     if (!out.records[id] || (r.updatedAt || 0) > (out.records[id].updatedAt || 0)) out.records[id] = r;
   }
+  const sa = a.settings, sb = b.settings;
+  out.settings = !sa ? sb : !sb ? sa : (sb.updatedAt || 0) > (sa.updatedAt || 0) ? sb : sa;
+  if (!out.settings) delete out.settings;
   for (const [k, p] of Object.entries(b.classPlans || {})) {
     const cur = out.classPlans[k];
     if (!cur || (p && (p.updatedAt || 0) > (cur.updatedAt || 0))) out.classPlans[k] = p;
@@ -259,10 +291,12 @@ async function syncDrive({ quiet = true } = {}) {
         const a = await gfetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)').catch(() => null);
         state.account = a?.user?.emailAddress || null;
       }
+      ensureLocalSettings();
       const remote = await pullDrive();
       const before = JSON.stringify(state.db);
       if (remote) state.db = mergeDb(state.db, remote);
-      changed = JSON.stringify(state.db) !== before;
+      if (applyRemoteSettings()) changed = true;
+      changed = changed || JSON.stringify(state.db) !== before;
       LS.set('db', state.db);
       await pushDrive();
       state.driveOk = true;
@@ -865,7 +899,7 @@ function viewArchive(q) {
           <div class="grow" style="min-width:0">
             <div class="row between">${whenLine(e, 'sm', { noD: true })}
               <span class="small">${e.log.attended === false ? '<span class="status upcoming">결석</span>' : `<span class="stars">${stars(e.log.satisfaction)}</span>`}</span></div>
-            <div class="small ellipsis">${esc(e.log.learned || e.log.good || '—')}</div>
+            <div class="small ellipsis">${esc(lines(e.log.learned || e.log.good)[0] || '—')}</div>
             ${e.log.tags?.length ? `<div class="tiny">${e.log.tags.map((t) => '#' + esc(t)).join(' ')}</div>` : ''}
           </div>
         </a>`).join('')}
@@ -926,7 +960,7 @@ function viewSettings() {
             <button class="btn sm primary" data-act="regrant" style="margin-top:8px">Drive 권한 다시 허용</button>`
           : state.driveOk === false ? `<b>⚠️ 기록 동기화 실패 — 이 기기에 먼저 저장 중</b><div class="tiny">${esc(state.driveError || '')}</div>`
           : `<b>☁️ 기록 동기화: Google Drive</b><div class="tiny">${state.driveSyncedAt ? `마지막 동기화 ${fmtTime(state.driveSyncedAt)}` : '동기화 대기 중'} · 이 기기에 기록 ${Object.values(state.db.records).filter((r) => r.log).length}개 · 관계인 ${contactsList().length}명</div>`}
-          <div class="tiny" style="margin-top:6px">PC와 휴대폰이 <b>같은 Google 계정</b>으로 연결돼 있어야 기록이 합쳐져요.</div>
+          <div class="tiny" style="margin-top:6px">PC와 휴대폰이 <b>같은 Google 계정</b>으로 연결돼 있으면 기록과 설정(캘린더 선택, 장르 단어 등)이 함께 맞춰져요.</div>
         </div>
         <div class="field"><span>수업을 불러올 캘린더 <em>여러 개 선택 가능</em></span>
           ${(state.calendars.length ? state.calendars : [{ id: 'primary', summary: '내 캘린더', primary: true }]).map((c) => {
@@ -1297,7 +1331,7 @@ document.addEventListener('change', async (e) => {
     el.checked ? set.add(el.dataset.cal) : set.delete(el.dataset.cal);
     if (!set.size) { el.checked = true; toast('캘린더를 하나 이상 선택해주세요', 'err'); return; }
     state.settings.calendarIds = [...set];
-    saveSettings();
+    saveSharedSettings();
     await fetchCalendars().catch(() => {});
     await refresh();
     return;
@@ -1306,7 +1340,7 @@ document.addEventListener('change', async (e) => {
     const set = new Set(state.settings.allCals);
     el.checked ? set.add(el.dataset.allcal) : set.delete(el.dataset.allcal);
     state.settings.allCals = [...set];
-    saveSettings();
+    saveSharedSettings();
     await refresh();
     return;
   }
@@ -1314,7 +1348,7 @@ document.addEventListener('change', async (e) => {
   if (!key) return;
   const prev = state.settings[key];
   state.settings[key] = el.type === 'checkbox' ? el.checked : (typeof DEFAULT_SETTINGS[key] === 'number' ? +el.value : el.value);
-  saveSettings();
+  SHARED_KEYS.includes(key) ? saveSharedSettings() : saveSettings();
   if (key === 'reminderEvents' && !el.checked && prev) {
     if (confirm('이미 만들어진 미래의 "📝 수업 기록" 알림 일정도 캘린더에서 지울까요?')) {
       try { const n = await removeAllReminderEvents(); toast(`알림 일정 ${n}개를 지웠어요`); } catch (err) { toast(err.message, 'err'); }
