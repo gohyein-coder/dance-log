@@ -107,11 +107,10 @@ p { margin: 0 0 8px; }
 .status.live { background: color-mix(in srgb, var(--live) 14%, transparent); color: var(--live); }
 .status.upcoming { background: var(--bg); color: var(--ink-2); }
 
-.session { display: flex; gap: 14px; align-items: stretch; }
-.session .time { width: 56px; flex: none; text-align: right; font-variant-numeric: tabular-nums; }
-.session .time b { display: block; font-size: 16px; }
-.session .bar { width: 4px; border-radius: 4px; background: hsl(var(--gh) 70% 55%); flex: none; }
-.session .title { font-weight: 700; font-size: 16px; }
+.session { display: flex; gap: 14px; align-items: flex-start; border-left: 5px solid hsl(var(--gh) 70% 58%); }
+.session .title { font-weight: 700; font-size: 16px; margin-top: 2px; }
+.when-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.meta-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .plan-preview { margin-top: 10px; padding: 10px 12px; background: var(--bg); border-radius: 10px; font-size: 13px; }
 .plan-preview ul { margin: 4px 0 0; padding-left: 18px; }
 
@@ -252,3 +251,52 @@ input[type=tel], input[type=email] {
 .contact-note { white-space: pre-wrap; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .contact-links { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .contact-links a { text-decoration: none; color: var(--accent); }
+
+/* ── date & time emphasis ── */
+.dtile {
+  flex: none; width: 58px; padding: 6px 0 7px; border-radius: 12px; text-align: center; line-height: 1.1;
+  background: var(--bg); border: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; gap: 2px;
+}
+.dtile .m { font-size: 11px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+.dtile .d { font-size: 26px; font-weight: 800; letter-spacing: -1px; font-variant-numeric: tabular-nums; }
+.dtile .w { font-size: 12px; font-weight: 700; color: var(--ink-2); }
+.dtile.sat .d, .dtile.sat .w { color: #2563eb; }
+.dtile.sun .d, .dtile.sun .w { color: #dc2626; }
+.dtile.today { background: var(--accent); border-color: var(--accent); }
+.dtile.today .m, .dtile.today .d, .dtile.today .w { color: var(--accent-ink); }
+.dtile.sm { width: 48px; padding: 4px 0 5px; border-radius: 10px; }
+.dtile.sm .d { font-size: 20px; }
+.dtile.sm .m, .dtile.sm .w { font-size: 10px; }
+.dtile.lg { width: 72px; padding: 8px 0 9px; border-radius: 14px; }
+.dtile.lg .d { font-size: 34px; }
+.dtile.lg .m, .dtile.lg .w { font-size: 13px; }
+@media (prefers-color-scheme: dark) {
+  .dtile.sat .d, .dtile.sat .w { color: #60a5fa; }
+  .dtile.sun .d, .dtile.sun .w { color: #f87171; }
+}
+
+.when-time { font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -0.3px; display: inline-flex; align-items: baseline; flex-wrap: wrap; }
+.when-time .sep { margin: 0 3px; color: var(--ink-3); font-weight: 500; }
+.when-time .dur { margin-left: 8px; font-size: 12px; font-weight: 600; color: var(--ink-3); letter-spacing: 0; }
+.when-time.big { font-size: 24px; }
+.when-time.sm { font-size: 15px; }
+.rel {
+  display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 800;
+  background: var(--bg); color: var(--ink-2); border: 1px solid var(--line); white-space: nowrap; vertical-align: middle;
+}
+.rel.now { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.rel.soon { background: color-mix(in srgb, var(--live) 12%, transparent); color: var(--live); border-color: transparent; }
+.rel.past { color: var(--ink-3); }
+
+.when-block { display: flex; gap: 14px; align-items: center; margin-top: 12px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.when-date { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.when-date.sm { font-size: 15px; }
+.sheet .when-block { background: var(--bg); }
+
+.today-date { font-size: 26px; letter-spacing: -0.5px; }
+h2.week { display: flex; align-items: baseline; gap: 8px; font-size: 18px; padding-bottom: 6px; border-bottom: 2px solid var(--ink); }
+h2.week .range { font-size: 13px; font-weight: 600; color: var(--ink-3); }
+
+.log-item { display: flex; gap: 12px; align-items: center; }
+.note-date { display: flex; align-items: center; gap: 8px; font-size: 15px; font-variant-numeric: tabular-nums; }
+.note-card .note-date { padding-bottom: 8px; border-bottom: 1px dashed var(--line); }
