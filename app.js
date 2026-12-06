@@ -46,7 +46,7 @@ const appUrl = (hash = '') => (CFG.APP_URL || location.origin + location.pathnam
 
 /* ───────────── state ───────────── */
 const DEFAULT_SETTINGS = {
-  calendarId: 'primary',
+  calendarIds: ['primary'], // 수업을 읽어올 캘린더들 (내 캘린더 + 공유받은 캘린더)
   detect: 'tag',            // 'tag' = [장르] 태그가 있는 일정만 / 'all' = 선택 캘린더의 모든 일정
   notifyWindowMin: 240,     // 종료 후 몇 분까지 알림 대상으로 볼지
   reminderEvents: false,    // 캘린더에 종료 알림 일정 자동 생성
@@ -62,6 +62,16 @@ const state = {
   loading: false, lastSync: 0, error: null, driveId: null, driveOk: null,
 };
 const saveSettings = () => LS.set('settings', state.settings);
+// 예전 버전(캘린더 1개) 설정 이전
+if (state.settings.calendarId) {
+  if (!LS.get('settings', {}).calendarIds) state.settings.calendarIds = [state.settings.calendarId];
+  delete state.settings.calendarId;
+  saveSettings();
+}
+const calName = (id) => {
+  const c = state.calendars.find((x) => (x.primary ? 'primary' : x.id) === id || x.id === id);
+  return c ? (c.primary ? '내 캘린더' : c.summary) : (id === 'primary' ? '내 캘린더' : id);
+};
 
 /* ───────────── title parsing ───────────── */
 function stripPlanBlock(d) {
@@ -99,9 +109,10 @@ function normEvent(e) {
     status: e.status,
     htmlLink: e.htmlLink || '',
     reminderFor: e.extendedProperties?.private?.danceLogFor || null,
+    calId: e._cal || 'primary',
   };
 }
-const metaOf = (s) => ({ title: s.title, name: s.name, genre: s.genre, classKey: s.classKey, start: s.start, end: s.end, location: s.location || '' });
+const metaOf = (s) => ({ title: s.title, name: s.name, genre: s.genre, classKey: s.classKey, start: s.start, end: s.end, location: s.location || '', calId: s.calId || 'primary' });
 
 /* ───────────── sessions & records ───────────── */
 const rec = (id) => state.db.records[id] || {};
@@ -145,6 +156,7 @@ function processEvents(raw) {
   state.reminders = all.filter((e) => e.reminderFor);
   state.lessons = all
     .filter((e) => !e.reminderFor && !e.allDay && (state.settings.detect === 'all' || e.hasTag))
+    .filter((e) => state.mode === 'demo' || state.settings.calendarIds.includes(e.calId))
     .sort((a, b) => a.start - b.start);
   state.lessonMap = new Map(state.lessons.map((l) => [l.id, l]));
   let dirty = false;
@@ -287,7 +299,7 @@ async function gfetch(url, opts = {}, retry = true) {
 }
 
 async function fetchCalendars() {
-  const r = await gfetch(`${CAL_API}/users/me/calendarList?minAccessRole=writer&fields=items(id,summary,primary,backgroundColor)`);
+  const r = await gfetch(`${CAL_API}/users/me/calendarList?minAccessRole=reader&fields=items(id,summary,primary,backgroundColor,accessRole)`);
   state.calendars = r.items || [];
 }
 async function fetchGoogleEvents() {
@@ -298,14 +310,30 @@ async function fetchGoogleEvents() {
     timeMax: new Date(now + s.rangeDays * DAY).toISOString(),
     fields: 'nextPageToken,items(id,status,summary,description,location,start,end,htmlLink,extendedProperties)',
   });
-  const items = [];
-  let pageToken;
-  do {
-    if (pageToken) params.set('pageToken', pageToken);
-    const r = await gfetch(`${CAL_API}/calendars/${encodeURIComponent(s.calendarId)}/events?${params}`);
-    items.push(...(r.items || []));
-    pageToken = r.nextPageToken;
-  } while (pageToken);
+  // 선택한 캘린더들 + 알림 일정이 들어가는 내 기본 캘린더
+  const ids = [...new Set([...s.calendarIds, 'primary'])];
+  const items = [], seen = new Set(), failed = [];
+  for (const cal of ids) {
+    try {
+      let pageToken;
+      const p = new URLSearchParams(params);
+      do {
+        if (pageToken) p.set('pageToken', pageToken);
+        const r = await gfetch(`${CAL_API}/calendars/${encodeURIComponent(cal)}/events?${p}`);
+        for (const e of r.items || []) {
+          if (seen.has(e.id)) continue; // 두 캘린더에 같이 초대된 일정은 한 번만
+          seen.add(e.id);
+          items.push({ ...e, _cal: cal });
+        }
+        pageToken = r.nextPageToken;
+      } while (pageToken);
+    } catch (e) {
+      if (/^401/.test(e.message)) throw e;
+      failed.push(calName(cal));
+      console.warn(cal, e);
+    }
+  }
+  if (failed.length) toast(`캘린더를 읽지 못했어요: ${failed.join(', ')} (공유가 해제됐는지 확인해주세요)`, 'err');
   return items;
 }
 
@@ -325,7 +353,9 @@ function reminderBody(l) {
 async function syncReminderEvents() {
   if (state.mode !== 'google' || !state.settings.reminderEvents) return 0;
   const now = Date.now(), horizon = now + 14 * DAY;
-  const cal = `${CAL_API}/calendars/${encodeURIComponent(state.settings.calendarId)}/events`;
+  // 알림 일정은 항상 '내 기본 캘린더'에 만든다 (공유받은 캘린더에 만들면 알림이 상대 계정으로 감)
+  const cal = `${CAL_API}/calendars/primary/events`;
+  const evUrl = (r) => `${CAL_API}/calendars/${encodeURIComponent(r.calId)}/events/${encodeURIComponent(r.id)}`;
   const byTarget = new Map(state.reminders.map((r) => [r.reminderFor, r]));
   let n = 0;
   for (const l of state.lessons) {
@@ -335,25 +365,25 @@ async function syncReminderEvents() {
     const body = reminderBody(l);
     if (!ex) { await gfetch(cal, { method: 'POST', json: body }); n++; }
     else if (ex.start !== l.end || ex.title !== body.summary) {
-      await gfetch(`${cal}/${encodeURIComponent(ex.id)}`, { method: 'PATCH', json: { start: body.start, end: body.end, summary: body.summary } });
+      await gfetch(evUrl(ex), { method: 'PATCH', json: { start: body.start, end: body.end, summary: body.summary } });
       n++;
     }
   }
   // 대상 수업이 사라진(삭제/태그 제거) 미래 알림 일정 정리
   for (const r of byTarget.values()) {
-    if (r.start > now) { await gfetch(`${cal}/${encodeURIComponent(r.id)}`, { method: 'DELETE' }); n++; }
+    if (r.start > now) { await gfetch(evUrl(r), { method: 'DELETE' }); n++; }
   }
   return n;
 }
 async function removeAllReminderEvents() {
-  const cal = `${CAL_API}/calendars/${encodeURIComponent(state.settings.calendarId)}/events`;
   const now = Date.now();
   let n = 0;
-  for (const r of state.reminders) if (r.start > now) { await gfetch(`${cal}/${encodeURIComponent(r.id)}`, { method: 'DELETE' }); n++; }
+  for (const r of state.reminders) if (r.start > now) { await gfetch(`${CAL_API}/calendars/${encodeURIComponent(r.calId)}/events/${encodeURIComponent(r.id)}`, { method: 'DELETE' }); n++; }
   return n;
 }
 async function writePlanToCalendar(s, plan) {
-  const url = `${CAL_API}/calendars/${encodeURIComponent(state.settings.calendarId)}/events/${encodeURIComponent(s.id)}`;
+  const calId = state.lessonMap.get(s.id)?.calId || s.calId || 'primary';
+  const url = `${CAL_API}/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(s.id)}`;
   const ev = await gfetch(url + '?fields=description');
   const base = stripPlanBlock(ev.description);
   const body = [PLAN_START];
@@ -506,6 +536,7 @@ function toast(msg, kind = '') {
 }
 
 /* ───────────── view helpers ───────────── */
+const multiCal = () => state.mode === 'google' && state.settings.calendarIds.length > 1;
 const genreChip = (g) => `<span class="chip" style="${gvar(g)}">${esc(g)}</span>`;
 const statusBadge = (s) => { const st = statusOf(s); return `<span class="status ${st}">${STATUS_LABEL[st]}</span>`; };
 const empty = (msg) => `<div class="empty">${msg}</div>`;
@@ -531,7 +562,7 @@ function sessionCard(s, { showDate = false } = {}) {
     <div class="grow">
       <div class="row wrap" style="gap:6px;margin-bottom:2px">${genreChip(s.genre)} ${statusBadge(s)}${showDate ? `<span class="tiny">${relDay(s.start)} · ${fmtDate(s.start)}</span>` : ''}</div>
       <div class="title">${esc(s.name)}</div>
-      ${s.location ? `<div class="tiny">📍 ${esc(s.location)}</div>` : ''}
+      ${s.location || multiCal() ? `<div class="tiny">${s.location ? '📍 ' + esc(s.location) : ''}${s.location && multiCal() ? ' · ' : ''}${multiCal() ? '📅 ' + esc(calName(s.calId)) : ''}</div>` : ''}
       ${st !== 'done' ? planPreview(plan) : ''}
       <div class="row wrap" style="margin-top:10px">${action}</div>
     </div>
@@ -784,9 +815,15 @@ function viewSettings() {
     <div class="section-title">🔗 Google 계정</div>
     <div class="card">
       ${isG ? `<p>✅ Google 캘린더에 연결됨 <span class="tiny">· 기록 동기화: ${state.driveOk === false ? '⚠️ 이 기기에만 저장 중' : 'Google Drive 앱 데이터'}</span></p>
-        <label class="field"><span>수업 캘린더</span>
-          <select data-setting="calendarId">${(state.calendars.length ? state.calendars : [{ id: s.calendarId, summary: s.calendarId }])
-            .map((c) => `<option value="${esc(c.id)}" ${c.id === s.calendarId || (c.primary && s.calendarId === 'primary') ? 'selected' : ''}>${esc(c.summary)}${c.primary ? ' (기본)' : ''}</option>`).join('')}</select></label>
+        <div class="field"><span>수업을 불러올 캘린더 <em>여러 개 선택 가능</em></span>
+          ${(state.calendars.length ? state.calendars : [{ id: 'primary', summary: '내 캘린더', primary: true }]).map((c) => {
+            const v = c.primary ? 'primary' : c.id;
+            return `<label class="check"><input type="checkbox" data-cal="${esc(v)}" ${s.calendarIds.includes(v) || s.calendarIds.includes(c.id) ? 'checked' : ''}>
+              <span><span style="color:${esc(c.backgroundColor || '#999')}">●</span> ${esc(c.primary ? c.summary + ' (내 기본 캘린더)' : c.summary)}
+              ${c.accessRole === 'reader' || c.accessRole === 'freeBusyReader' ? '<span class="tiny"> · 보기 전용(계획을 일정에 적을 수 없음)</span>' : ''}</span></label>`;
+          }).join('')}
+          <div class="tiny">다른 Google 계정의 수업도 보려면, 그 계정의 구글 캘린더에서 이 계정으로 캘린더를 공유하세요. 공유받은 캘린더가 여기에 나타나요.</div>
+        </div>
         <div class="row wrap"><button class="btn sm" data-act="refresh">지금 동기화</button><button class="btn sm danger" data-act="disconnect">연결 해제</button></div>`
       : `<p class="muted small">${state.mode === 'demo' ? '현재 데모 모드입니다.' : '연결되지 않음'}</p>
         <div class="row wrap"><button class="btn primary sm" data-act="connect" ${CFG.GOOGLE_CLIENT_ID ? '' : 'disabled'}>Google 캘린더 연결</button>
@@ -949,6 +986,16 @@ document.addEventListener('change', async (e) => {
     } catch (err) { toast(err.message, 'err'); }
     return;
   }
+  if (el.dataset.cal !== undefined) {
+    const set = new Set(state.settings.calendarIds);
+    el.checked ? set.add(el.dataset.cal) : set.delete(el.dataset.cal);
+    if (!set.size) { el.checked = true; toast('캘린더를 하나 이상 선택해주세요', 'err'); return; }
+    state.settings.calendarIds = [...set];
+    saveSettings();
+    await fetchCalendars().catch(() => {});
+    await refresh();
+    return;
+  }
   const key = el.dataset.setting;
   if (!key) return;
   const prev = state.settings[key];
@@ -960,7 +1007,7 @@ document.addEventListener('change', async (e) => {
     }
   }
   if (key === 'reminderEvents' && el.checked) toast('캘린더에 종료 알림 일정을 만드는 중…');
-  if (['calendarId', 'detect', 'reminderEvents'].includes(key)) await refresh();
+  if (['detect', 'reminderEvents'].includes(key)) await refresh();
   else render({ soft: true });
 });
 
