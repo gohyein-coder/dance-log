@@ -60,6 +60,7 @@ const state = {
   token: LS.get('token', null),
   db: { contacts: {}, orgNotes: {}, ...LS.get('db', { version: 1, records: {}, classPlans: {} }) },
   lessons: [], lessonMap: new Map(), reminders: [], calendars: [],
+  driveGranted: LS.get('driveGranted', true), account: null, driveSyncedAt: 0, driveError: null,
   loading: false, lastSync: 0, error: null, driveId: null, driveOk: null,
 };
 const saveSettings = () => LS.set('settings', state.settings);
@@ -196,7 +197,7 @@ function saveDb() {
   LS.set('db', state.db);
   if (state.mode === 'google') {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => pushDrive().catch((e) => { state.driveOk = false; toast('Drive 동기화 실패: ' + e.message, 'err'); }), 1200);
+    saveTimer = setTimeout(() => syncDrive(), 1200);
   }
 }
 function mergeDb(a, b) {
@@ -246,16 +247,39 @@ async function pushDrive() {
   }
   state.driveOk = true;
 }
-async function syncDrive() {
-  try {
-    const remote = await pullDrive();
-    if (remote) state.db = mergeDb(state.db, remote);
-    LS.set('db', state.db);
-    await pushDrive();
-  } catch (e) {
-    state.driveOk = false;
-    console.warn(e);
-    toast('Drive 동기화를 사용할 수 없어 이 기기에만 저장합니다.', 'err');
+// Drive 동기화: 항상 "받아서 → 합치고 → 올리기" (다른 기기 기록을 덮어쓰지 않도록)
+let syncing = null, syncAgain = false;
+async function syncDrive({ quiet = true } = {}) {
+  if (state.mode !== 'google') return false;
+  if (syncing) { syncAgain = true; return syncing; }
+  syncing = (async () => {
+    let changed = false;
+    try {
+      if (!state.account) {
+        const a = await gfetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)').catch(() => null);
+        state.account = a?.user?.emailAddress || null;
+      }
+      const remote = await pullDrive();
+      const before = JSON.stringify(state.db);
+      if (remote) state.db = mergeDb(state.db, remote);
+      changed = JSON.stringify(state.db) !== before;
+      LS.set('db', state.db);
+      await pushDrive();
+      state.driveOk = true;
+      state.driveError = null;
+      state.driveSyncedAt = Date.now();
+    } catch (e) {
+      console.warn(e);
+      const first = state.driveOk !== false;
+      state.driveOk = false;
+      state.driveError = e.message;
+      if (first || !quiet) toast('Drive 동기화 실패 — 이 기기에 먼저 저장해두고 다시 시도할게요. (' + e.message + ')', 'err');
+    }
+    return changed;
+  })();
+  try { return await syncing; } finally {
+    syncing = null;
+    if (syncAgain) { syncAgain = false; syncDrive(); }
   }
 }
 
@@ -282,6 +306,8 @@ async function requestToken(prompt = '') {
       const ws = tokenWaiters.splice(0);
       if (resp.error) return ws.forEach((w) => w.rej(new Error(resp.error_description || resp.error)));
       state.token = { access_token: resp.access_token, exp: Date.now() + (resp.expires_in - 60) * 1000 };
+      state.driveGranted = google.accounts.oauth2.hasGrantedAllScopes(resp, 'https://www.googleapis.com/auth/drive.appdata');
+      LS.set('driveGranted', state.driveGranted);
       LS.set('token', state.token);
       ws.forEach((w) => w.res(resp.access_token));
     },
@@ -471,6 +497,7 @@ async function refresh({ quiet = false } = {}) {
   state.loading = true;
   if (!quiet) renderSyncIndicator();
   try {
+    if (state.mode === 'google') await syncDrive();
     const raw = state.mode === 'demo' ? demoEvents() : await fetchGoogleEvents();
     processEvents(raw);
     if (state.mode === 'demo') seedDemoLogs();
@@ -893,7 +920,14 @@ function viewSettings() {
 
     <div class="section-title">🔗 Google 계정</div>
     <div class="card">
-      ${isG ? `<p>✅ Google 캘린더에 연결됨 <span class="tiny">· 기록 동기화: ${state.driveOk === false ? '⚠️ 이 기기에만 저장 중' : 'Google Drive 앱 데이터'}</span></p>
+      ${isG ? `<p>✅ Google 캘린더에 연결됨${state.account ? ` <span class="tiny">· ${esc(state.account)}</span>` : ''}</p>
+        <div class="sync-box ${state.driveOk === false || !state.driveGranted ? 'bad' : ''}">
+          ${!state.driveGranted ? `<b>⚠️ Drive 권한이 없어 기록이 이 기기에만 저장되고 있어요.</b><div class="tiny">다시 연결할 때 권한 화면에서 <b>Google Drive</b> 항목을 꼭 체크해주세요.</div>
+            <button class="btn sm primary" data-act="regrant" style="margin-top:8px">Drive 권한 다시 허용</button>`
+          : state.driveOk === false ? `<b>⚠️ 기록 동기화 실패 — 이 기기에 먼저 저장 중</b><div class="tiny">${esc(state.driveError || '')}</div>`
+          : `<b>☁️ 기록 동기화: Google Drive</b><div class="tiny">${state.driveSyncedAt ? `마지막 동기화 ${fmtTime(state.driveSyncedAt)}` : '동기화 대기 중'} · 이 기기에 기록 ${Object.values(state.db.records).filter((r) => r.log).length}개 · 관계인 ${contactsList().length}명</div>`}
+          <div class="tiny" style="margin-top:6px">PC와 휴대폰이 <b>같은 Google 계정</b>으로 연결돼 있어야 기록이 합쳐져요.</div>
+        </div>
         <div class="field"><span>수업을 불러올 캘린더 <em>여러 개 선택 가능</em></span>
           ${(state.calendars.length ? state.calendars : [{ id: 'primary', summary: '내 캘린더', primary: true }]).map((c) => {
             const v = c.primary ? 'primary' : c.id;
@@ -904,7 +938,7 @@ function viewSettings() {
           }).join('')}
           <div class="tiny">다른 Google 계정의 수업도 보려면, 그 계정의 구글 캘린더에서 이 계정으로 캘린더를 공유하세요. 공유받은 캘린더가 여기에 나타나요.</div>
         </div>
-        <div class="row wrap"><button class="btn sm" data-act="reloadCals">캘린더 목록 새로고침</button><button class="btn sm" data-act="refresh">지금 동기화</button><button class="btn sm danger" data-act="disconnect">연결 해제</button></div>`
+        <div class="row wrap"><button class="btn sm" data-act="reloadCals">캘린더 목록 새로고침</button><button class="btn sm" data-act="syncNow">지금 동기화</button><button class="btn sm danger" data-act="disconnect">연결 해제</button></div>`
       : `<p class="muted small">${state.mode === 'demo' ? '현재 데모 모드입니다.' : '연결되지 않음'}</p>
         <div class="row wrap"><button class="btn primary sm" data-act="connect" ${CFG.GOOGLE_CLIENT_ID ? '' : 'disabled'}>Google 캘린더 연결</button>
         ${state.mode === 'demo' ? '<button class="btn sm" data-act="exitDemo">데모 종료</button>' : '<button class="btn sm" data-act="demo">데모 모드</button>'}</div>
@@ -1158,8 +1192,8 @@ async function connectGoogle() {
     LS.del('demoSeeded');
     if (LS.get('wasDemo', false)) { state.db = { version: 1, records: {}, classPlans: {}, contacts: {}, orgNotes: {} }; LS.del('wasDemo'); }
     render();
-    await Promise.all([fetchCalendars().catch(() => {}), syncDrive()]);
-    await refresh();
+    await fetchCalendars().catch(() => {});
+    await refresh(); // 캘린더 + Drive 기록 동기화
     toast('Google 캘린더에 연결됐어요');
     if ('Notification' in window && Notification.permission === 'default') setTimeout(() => toast('설정에서 알림을 허용하면 수업 종료 시 알려드려요'), 1500);
   } catch (e) {
@@ -1191,6 +1225,11 @@ const actions = {
     location.hash = ''; render();
   },
   refresh: () => refresh(),
+  syncNow: async () => { await refresh(); toast(state.driveOk === false ? '동기화 실패: ' + state.driveError : '동기화했어요'); },
+  regrant: async () => {
+    try { await requestToken('consent'); state.driveOk = null; await refresh(); render({ soft: true }); }
+    catch (e) { toast(e.message, 'err'); }
+  },
   deleteContact: (el) => {
     if (!confirm('이 관계인 정보를 삭제할까요?')) return;
     const c = state.db.contacts[el.dataset.id];
@@ -1410,7 +1449,6 @@ setInterval(() => document.visibilityState === 'visible' && refresh({ quiet: tru
       try { await requestToken(''); state.error = null; } catch { render(); return; }
     }
     fetchCalendars().catch(() => {});
-    await syncDrive();
-    refresh();
+    refresh(); // 캘린더 + Drive 기록 동기화
   }
 })();

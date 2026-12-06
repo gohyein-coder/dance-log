@@ -311,3 +311,6 @@ h2.band.band-today { background: var(--ink); color: var(--bg); }
   .session-grid > .session .row.wrap:last-child { margin-top: auto !important; padding-top: 10px; }
   .main { max-width: 1000px; }
 }
+
+.sync-box { margin: 10px 0 14px; padding: 12px 14px; border-radius: 10px; background: var(--ok-soft); font-size: 14px; }
+.sync-box.bad { background: var(--warn-soft); }
