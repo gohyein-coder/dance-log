@@ -18,10 +18,14 @@
     <nav class="nav" id="nav">
       <div class="brand"><span class="brand-mark">💃</span><span>DanceLog</span></div>
       <a href="#/today" data-nav="today"><span class="ico">📅</span><span>오늘</span><b class="badge" id="pendingBadge" hidden></b></a>
-      <a href="#/plan" data-nav="plan"><span class="ico">🎯</span><span>수업 계획</span></a>
-      <a href="#/archive" data-nav="archive"><span class="ico">🗂️</span><span>기록 보관함</span></a>
-      <a href="#/settings" data-nav="settings"><span class="ico">⚙️</span><span>설정</span></a>
+      <a href="#/plan" data-nav="plan"><span class="ico">🎯</span><span class="lbl-long">수업 계획</span><span class="lbl-short">계획</span></a>
+      <a href="#/archive" data-nav="archive"><span class="ico">🗂️</span><span class="lbl-long">기록 보관함</span><span class="lbl-short">보관함</span></a>
+      <a href="#/ideas" data-nav="ideas"><span class="ico">💡</span><span class="lbl-long">비즈니스 아이디어</span><span class="lbl-short">아이디어</span></a>
+      <a href="#/practice" data-nav="practice"><span class="ico">🏠</span><span class="lbl-long">연습할 것</span><span class="lbl-short">연습</span></a>
+      <a href="#/contacts" data-nav="contacts"><span class="ico">👥</span><span class="lbl-long">관계인 정보</span><span class="lbl-short">관계인</span></a>
+      <a href="#/settings" data-nav="settings" class="nav-settings"><span class="ico">⚙️</span><span>설정</span></a>
     </nav>
+    <a href="#/settings" id="settingsFab" class="settings-fab" aria-label="설정" hidden>⚙️</a>
     <main id="app" class="main" aria-live="polite"></main>
   </div>
   <div id="toasts" class="toasts"></div>

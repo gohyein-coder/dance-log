@@ -58,7 +58,7 @@ const state = {
   mode: LS.get('mode', 'none'), // none | demo | google
   settings: { ...DEFAULT_SETTINGS, ...LS.get('settings', {}) },
   token: LS.get('token', null),
-  db: LS.get('db', { version: 1, records: {}, classPlans: {} }),
+  db: { contacts: {}, orgNotes: {}, ...LS.get('db', { version: 1, records: {}, classPlans: {} }) },
   lessons: [], lessonMap: new Map(), reminders: [], calendars: [],
   loading: false, lastSync: 0, error: null, driveId: null, driveOk: null,
 };
@@ -200,7 +200,12 @@ function saveDb() {
   }
 }
 function mergeDb(a, b) {
-  const out = { version: 1, records: { ...(a.records || {}) }, classPlans: { ...(a.classPlans || {}) } };
+  const out = { version: 1, records: { ...(a.records || {}) }, classPlans: { ...(a.classPlans || {}) }, contacts: { ...(a.contacts || {}) }, orgNotes: { ...(a.orgNotes || {}) } };
+  for (const k of ['contacts', 'orgNotes']) {
+    for (const [id, c] of Object.entries(b[k] || {})) {
+      if (!out[k][id] || (c.updatedAt || 0) > (out[k][id].updatedAt || 0)) out[k][id] = c;
+    }
+  }
   for (const [id, r] of Object.entries(b.records || {})) {
     if (!out.records[id] || (r.updatedAt || 0) > (out.records[id].updatedAt || 0)) out.records[id] = r;
   }
@@ -399,6 +404,7 @@ async function writePlanToCalendar(s, plan) {
   const ev = await gfetch(url + '?fields=description');
   const base = stripPlanBlock(ev.description);
   const body = [PLAN_START];
+  if (plan.place) body.push('📍 장소: ' + plan.place, '');
   if (plan.goals?.length) body.push('🎯 목표', ...plan.goals.map((g) => '☐ ' + g));
   if (plan.tasks) body.push('', '🏠 수업 전 연습', plan.tasks);
   if (plan.prep) body.push('', '🎒 준비물·메모', plan.prep);
@@ -440,10 +446,10 @@ function demoEvents() {
 function seedDemoLogs() {
   if (LS.get('demoSeeded', false)) return;
   const samples = [
-    { learned: '바운스 다운/업 기본기, 롤링 응용', good: '다운 바운스 박자감이 안정됨', hard: '롤링할 때 상체가 따로 놀아요', feedback: '골반부터 시작해서 가슴으로 이어가기', condition: 4, satisfaction: 4, tags: ['바운스', '롤링'] },
-    { learned: '러닝맨, 크리스크로스 스텝', good: '스텝 순서 다 외움', hard: '빠른 템포에서 발이 꼬임', feedback: '무게중심을 앞쪽에 두기', condition: 3, satisfaction: 4, tags: ['스텝'] },
-    { learned: '암 롤 / 포즈 연결, 8카운트 루틴', good: '팔 각도가 깔끔해졌다는 피드백', hard: '포즈 후 다음 동작 연결이 끊김', feedback: '포즈는 짧고 강하게, 손끝까지', condition: 5, satisfaction: 5, tags: ['암롤', '포즈'] },
-    { learned: '후렴 안무 1~2절 (32카운트)', good: '표정 연기 연습 시작', hard: '웨이브 구간 템포를 못 따라감', feedback: '거울 보고 0.5배속으로 반복', condition: 3, satisfaction: 3, tags: ['안무'] },
+    { learned: '바운스 다운/업 기본기, 롤링 응용', good: '다운 바운스 박자감이 안정됨', hard: '롤링할 때 상체가 따로 놀아요', feedback: '초보자용 바운스·롤링 원데이 클래스 기획', condition: 4, satisfaction: 4, tags: ['바운스', '롤링'] },
+    { learned: '러닝맨, 크리스크로스 스텝', good: '스텝 순서 다 외움', hard: '빠른 템포에서 발이 꼬임', feedback: '스텝 튜토리얼 숏폼 시리즈 (주 1회)', condition: 3, satisfaction: 4, tags: ['스텝'] },
+    { learned: '암 롤 / 포즈 연결, 8카운트 루틴', good: '팔 각도가 깔끔해졌다는 피드백', hard: '포즈 후 다음 동작 연결이 끊김', feedback: '왁킹 포즈 사진 촬영 이벤트 + 프로필 촬영 패키지', condition: 5, satisfaction: 5, tags: ['암롤', '포즈'] },
+    { learned: '후렴 안무 1~2절 (32카운트)', good: '표정 연기 연습 시작', hard: '웨이브 구간 템포를 못 따라감', feedback: '직장인 저녁 K-POP 4주 완성반', condition: 3, satisfaction: 3, tags: ['안무'] },
   ];
   let k = 0;
   for (const l of state.lessons) {
@@ -529,7 +535,7 @@ function openEndSheet(l) {
       <div class="big">🎉</div>
       <h2 style="margin:6px 0 4px">${esc(l.name)} 수업이 끝났어요</h2>
       <p class="muted"><span class="chip" style="${gvar(l.genre)}">${esc(l.genre)}</span> ${fmtDate(l.start)} ${fmtRange(l)}</p>
-      <p class="muted small">기억이 생생할 때 오늘 배운 것과 다음 수업 계획을 남겨두세요.</p>
+      <p class="muted small">기억이 생생할 때 수업 내용과 다음 수업 계획을 남겨두세요.</p>
       <div class="stack" style="margin-top:16px">
         <a class="btn primary block" href="#/log/${encodeURIComponent(l.id)}" data-act="closeSheet">✍️ 지금 종료 기록 작성</a>
         <button class="btn ghost block" data-act="closeSheet">나중에</button>
@@ -546,6 +552,28 @@ function toast(msg, kind = '') {
   $('#toasts').appendChild(t);
   setTimeout(() => t.remove(), kind === 'err' ? 5000 : 2600);
 }
+
+/* ───────────── place (장소) ───────────── */
+const placeOf = (s) => { const r = rec(s.id); return r.log?.place || r.plan?.place || ''; };
+function lastPlaceFor(classKey) {
+  let best = null;
+  for (const r of Object.values(state.db.records)) {
+    if (r.meta?.classKey !== classKey) continue;
+    const p = r.log?.place || r.plan?.place;
+    if (p && (!best || r.meta.start > best.t)) best = { t: r.meta.start, p };
+  }
+  return best?.p || '';
+}
+// 이 수업에 입력된 장소 → 같은 수업에 마지막으로 입력한 장소 → 캘린더 일정의 위치
+const suggestPlace = (s) => placeOf(s) || lastPlaceFor(s.classKey) || s.location || '';
+function placeDatalist() {
+  const set = new Set();
+  for (const r of Object.values(state.db.records)) { if (r.log?.place) set.add(r.log.place); if (r.plan?.place) set.add(r.plan.place); }
+  for (const l of state.lessons) if (l.location) set.add(l.location);
+  return `<datalist id="places">${[...set].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>`;
+}
+const placeField = (name, value, label = '장소') =>
+  `<label class="field"><span>📍 ${label} <em>같은 수업은 마지막에 입력한 장소가 자동으로 들어가요 · 수정 가능</em></span><input type="text" name="${name}" list="places" value="${esc(value)}" placeholder="예) 무브 스튜디오 A홀"></label>`;
 
 /* ───────────── view helpers ───────────── */
 const multiCal = () => state.mode === 'google' && state.settings.calendarIds.length > 1;
@@ -574,7 +602,7 @@ function sessionCard(s, { showDate = false } = {}) {
     <div class="grow">
       <div class="row wrap" style="gap:6px;margin-bottom:2px">${genreChip(s.genre)} ${statusBadge(s)}${showDate ? `<span class="tiny">${relDay(s.start)} · ${fmtDate(s.start)}</span>` : ''}</div>
       <div class="title">${esc(s.name)}</div>
-      ${s.location || multiCal() ? `<div class="tiny">${s.location ? '📍 ' + esc(s.location) : ''}${s.location && multiCal() ? ' · ' : ''}${multiCal() ? '📅 ' + esc(calName(s.calId)) : ''}</div>` : ''}
+      ${(() => { const pl = suggestPlace(s); return pl || multiCal() ? `<div class="tiny">${pl ? '📍 ' + esc(pl) : ''}${pl && multiCal() ? ' · ' : ''}${multiCal() ? '📅 ' + esc(calName(s.calId)) : ''}</div>` : ''; })()}
       ${st !== 'done' ? planPreview(plan) : ''}
       <div class="row wrap" style="margin-top:10px">${action}</div>
     </div>
@@ -639,23 +667,24 @@ function viewLog(id, q) {
     <section class="hero" style="margin-top:8px">
       <div class="row wrap" style="gap:6px">${genreChip(s.genre)} ${statusBadge(s)}</div>
       <h1 style="margin-top:6px">${esc(s.name)}</h1>
-      <div class="muted small">${fmtDate(s.start)} ${fmtRange(s)}${s.location ? ' · 📍 ' + esc(s.location) : ''}</div>
+      <div class="muted small">${fmtDate(s.start)} ${fmtRange(s)}</div>
     </section>
-    <form data-form="log" data-id="${esc(id)}">
+    <form data-form="log" data-id="${esc(id)}">${placeDatalist()}
       ${plan?.goals?.length ? `
         <div class="section-title">🎯 이번 수업 계획 점검</div>
         <div class="card flat">
           ${plan.goals.map((g, i) => `<label class="check"><input type="checkbox" name="goal_${i}" ${log.goalResults?.[i] ? 'checked' : ''}><span>${esc(g)}</span></label>`).join('')}
           ${plan.tasks ? `<div class="tiny">🏠 수업 전 연습: ${esc(plan.tasks)}</div>` : ''}
         </div>` : ''}
-      ${prev && !plan ? `<div class="card flat small"><b>지난 수업(${fmtDate(prev.start)}) 피드백</b><br><span class="muted">${nl2br(rec(prev.id).log.feedback || rec(prev.id).log.hard || '-')}</span></div>` : ''}
+      ${prev && !plan && rec(prev.id).log.hard ? `<div class="card flat small"><b>지난 수업(${fmtDate(prev.start)}) 보완할 점</b><br><span class="muted">${nl2br(rec(prev.id).log.hard)}</span></div>` : ''}
 
       <div class="section-title">📝 오늘의 종료 기록</div>
       <label class="check"><input type="checkbox" name="absent" ${log.attended === false ? 'checked' : ''}><span>결석했어요 <span class="tiny">(체크 시 출석 통계에서 제외)</span></span></label>
-      <label class="field"><span>오늘 배운 것 <em>곡 · 안무 · 동작 · 테크닉</em></span><textarea name="learned" placeholder="예) 바운스 다운/업, 롤링 응용 8카운트">${esc(log.learned)}</textarea></label>
+      ${placeField('place', log.place || suggestPlace(s))}
+      <label class="field"><span>수업 내용 <em>곡 · 안무 · 동작 · 테크닉</em></span><textarea name="learned" placeholder="예) 바운스 다운/업, 롤링 응용 8카운트">${esc(log.learned)}</textarea></label>
       <label class="field"><span>잘된 점</span><textarea name="good" rows="2">${esc(log.good)}</textarea></label>
       <label class="field"><span>어려웠던 점 · 보완할 점</span><textarea name="hard" rows="2">${esc(log.hard)}</textarea></label>
-      <label class="field"><span>강사 피드백</span><textarea name="feedback" rows="2">${esc(log.feedback)}</textarea></label>
+      <label class="field"><span>💡 비즈니스 아이디어 <em>'아이디어' 탭에 카드로 모여요</em></span><textarea name="feedback" rows="2" placeholder="예) 초보자용 원데이 클래스 기획">${esc(log.feedback)}</textarea></label>
       ${ratingField('condition', '컨디션', log.condition, ['😫', '😕', '😐', '🙂', '🔥'])}
       ${ratingField('satisfaction', '만족도', log.satisfaction, ['1', '2', '3', '4', '5'])}
       <label class="field"><span>영상 · 참고 링크 <em>한 줄에 하나</em></span><textarea name="links" rows="2" placeholder="https://...">${esc(log.links)}</textarea></label>
@@ -666,8 +695,9 @@ function viewLog(id, q) {
         ${next ? `연동될 다음 수업: <b>${fmtDate(next.start)} ${fmtRange(next)}</b> (${relDay(next.start)})`
                : `캘린더에 아직 다음 <b>${esc(s.name)}</b> 수업이 없어요. 계획은 저장해두었다가 다음 일정이 생기면 자동으로 연결돼요.`}
       </div>
+      ${placeField('nPlace', nextPlan?.place || log.place || suggestPlace(s), '다음 수업 장소')}
       <label class="field"><span>다음 수업 목표 <em>한 줄에 하나 · 다음 기록 때 체크리스트로 나와요</em></span><textarea name="nGoals" placeholder="예) 롤링할 때 골반부터 시작하기">${esc((nextPlan?.goals || []).join('\n'))}</textarea></label>
-      <label class="field"><span>수업 전까지 연습할 것</span><textarea name="nTasks" rows="2">${esc(nextPlan?.tasks)}</textarea></label>
+      <label class="field"><span>🏠 수업 전까지 연습할 것 <em>'연습' 탭에 카드로 모여요</em></span><textarea name="nTasks" rows="2">${esc(nextPlan?.tasks)}</textarea></label>
       <label class="field"><span>준비물 · 메모</span><input type="text" name="nPrep" value="${esc(nextPlan?.prep)}"></label>
       ${isGoogle && next ? `<label class="check"><input type="checkbox" name="toCal" ${state.settings.planToCalendar ? 'checked' : ''}><span>구글 캘린더의 다음 수업 일정 설명에도 계획 적기</span></label>` : ''}
 
@@ -707,20 +737,22 @@ function viewPlanEdit(id, q) {
     <section class="hero" style="margin-top:8px">
       <div class="row wrap" style="gap:6px">${genreChip(s.genre)} ${statusBadge(s)} <span class="tiny">${relDay(s.start)}</span></div>
       <h1 style="margin-top:6px">${esc(s.name)}</h1>
-      <div class="muted small">${fmtDate(s.start)} ${fmtRange(s)}${s.location ? ' · 📍 ' + esc(s.location) : ''}</div>
+      <div class="muted small">${fmtDate(s.start)} ${fmtRange(s)}</div>
     </section>
     ${pl ? `
       <div class="section-title">⏪ 지난 수업 기록 <span class="tiny" style="font-weight:400">${fmtDate(prev.start)}</span></div>
       <div class="card flat small">
-        ${pl.learned ? `<dl class="kv"><dt>배운 것</dt><dd>${esc(pl.learned)}</dd></dl>` : ''}
+        ${pl.place ? `<dl class="kv"><dt>장소</dt><dd>${esc(pl.place)}</dd></dl>` : ''}
+        ${pl.learned ? `<dl class="kv"><dt>수업 내용</dt><dd>${esc(pl.learned)}</dd></dl>` : ''}
         ${pl.hard ? `<dl class="kv"><dt>어려웠던 점</dt><dd>${esc(pl.hard)}</dd></dl>` : ''}
-        ${pl.feedback ? `<dl class="kv"><dt>강사 피드백</dt><dd>${esc(pl.feedback)}</dd></dl>` : ''}
+        ${pl.feedback ? `<dl class="kv"><dt>비즈니스 아이디어</dt><dd>${esc(pl.feedback)}</dd></dl>` : ''}
         <a class="btn sm" href="#/session/${encodeURIComponent(prev.id)}">전체 기록 보기</a>
       </div>` : ''}
-    <form data-form="plan" data-id="${esc(id)}">
+    <form data-form="plan" data-id="${esc(id)}">${placeDatalist()}
       <div class="section-title">🎯 이 수업의 계획</div>
+      ${placeField('nPlace', plan.place || suggestPlace(s))}
       <label class="field"><span>목표 <em>한 줄에 하나</em></span><textarea name="nGoals">${esc((plan.goals || []).join('\n'))}</textarea></label>
-      <label class="field"><span>수업 전까지 연습할 것</span><textarea name="nTasks" rows="2">${esc(plan.tasks)}</textarea></label>
+      <label class="field"><span>🏠 수업 전까지 연습할 것 <em>'연습' 탭에 카드로 모여요</em></span><textarea name="nTasks" rows="2">${esc(plan.tasks)}</textarea></label>
       <label class="field"><span>준비물 · 메모</span><input type="text" name="nPrep" value="${esc(plan.prep)}"></label>
       ${state.mode === 'google' ? `<label class="check"><input type="checkbox" name="toCal" ${state.settings.planToCalendar ? 'checked' : ''}><span>구글 캘린더 일정 설명에도 계획 적기</span></label>` : ''}
       <div class="sticky-actions">
@@ -755,7 +787,7 @@ function viewArchive(q) {
       <div><div class="eyebrow">장르별 · 수업별</div><h1>기록 보관함</h1></div>
       <div class="row"><button class="btn sm" data-act="exportCsv">CSV</button><button class="btn sm" data-act="exportJson">백업</button></div>
     </section>
-    <form data-form="search" style="margin:14px 0 10px"><input type="search" name="q" value="${esc(term)}" placeholder="🔍 동작, 피드백, 키워드 검색" data-g="${esc(g)}"></form>
+    <form data-form="search" style="margin:14px 0 10px"><input type="search" name="q" value="${esc(term)}" placeholder="🔍 수업 내용, 아이디어, 장소, 키워드 검색" data-g="${esc(g)}"></form>
     <nav class="chips">
       <a href="${chipHref('')}" class="${g ? '' : 'on'}">전체<small>${all.length}</small></a>
       ${Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([x, n]) => `<a href="${chipHref(x)}" class="${g === x ? 'on' : ''}">${esc(x)}<small>${n}</small></a>`).join('')}
@@ -791,15 +823,16 @@ function viewSession(id) {
     <section class="hero" style="margin-top:8px">
       <div class="row wrap" style="gap:6px">${genreChip(s.genre)} ${statusBadge(s)}</div>
       <h1 style="margin-top:6px">${esc(s.name)}</h1>
-      <div class="muted small">${fmtDate(s.start, { year: 'numeric' })} ${fmtRange(s)}${s.location ? ' · 📍 ' + esc(s.location) : ''}</div>
+      <div class="muted small">${fmtDate(s.start, { year: 'numeric' })} ${fmtRange(s)}${suggestPlace(s) ? ' · 📍 ' + esc(suggestPlace(s)) : ''}</div>
     </section>
+    ${plan?.tasks ? `<div class="section-title">🏠 수업 전 연습</div><div class="card flat small" style="white-space:pre-wrap">${plan.tasksDone ? '✅ ' : ''}${esc(plan.tasks)}</div>` : ''}
     ${plan?.goals?.length ? `<div class="section-title">🎯 수업 계획 점검</div><div class="card flat">
       ${plan.goals.map((g, i) => `<div class="check">${log?.goalResults?.[i] ? '✅' : '⬜️'} <span>${esc(g)}</span></div>`).join('')}</div>` : ''}
     ${log ? `
       <div class="section-title">📝 종료 기록</div>
       <div class="card">
         ${log.attended === false ? '<p><span class="status upcoming">결석</span></p>' : ''}
-        ${kv('배운 것', log.learned)}${kv('잘된 점', log.good)}${kv('어려웠던 점 · 보완할 점', log.hard)}${kv('강사 피드백', log.feedback)}
+        ${kv('장소', log.place)}${kv('수업 내용', log.learned)}${kv('잘된 점', log.good)}${kv('어려웠던 점 · 보완할 점', log.hard)}${kv('💡 비즈니스 아이디어', log.feedback)}
         <div class="row" style="gap:24px">
           <dl class="kv"><dt>컨디션</dt><dd class="stars">${stars(log.condition)}</dd></dl>
           <dl class="kv"><dt>만족도</dt><dd class="stars">${stars(log.satisfaction)}</dd></dl>
@@ -876,6 +909,159 @@ function viewSettings() {
     </div>
     <p class="tiny" style="text-align:center;margin-top:20px">DanceLog · 기록은 이 기기와 본인 Google Drive(앱 전용 숨김 폴더)에만 저장됩니다.</p>`;
 }
+/* ── 💡 비즈니스 아이디어 / 🏠 연습할 것: 카드 모아보기 ── */
+function noteMeta(e) {
+  return `<div class="note-meta">${genreChip(e.genre)}<span class="ellipsis">${esc(e.name)}</span><span class="tiny">${fmtDate(e.start, { year: '2-digit' })}</span></div>`;
+}
+function filterBar(base, all, g, term, placeholder) {
+  const counts = {};
+  for (const e of all) counts[e.genre] = (counts[e.genre] || 0) + 1;
+  const href = (x) => `#/${base}?${new URLSearchParams({ ...(x ? { g: x } : {}), ...(term ? { q: term } : {}) })}`;
+  return `<form data-form="filter" data-base="${base}" style="margin:14px 0 10px"><input type="search" name="q" value="${esc(term)}" placeholder="${placeholder}" data-g="${esc(g)}"></form>
+    ${Object.keys(counts).length > 1 ? `<nav class="chips"><a href="${href('')}" class="${g ? '' : 'on'}">전체<small>${all.length}</small></a>
+      ${Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([x, n]) => `<a href="${href(x)}" class="${g === x ? 'on' : ''}">${esc(x)}<small>${n}</small></a>`).join('')}</nav>` : ''}`;
+}
+const applyFilter = (list, g, term, text) => list.filter((e) => (!g || e.genre === g) && (!term || text(e).toLowerCase().includes(term)));
+
+function viewIdeas(q) {
+  const g = q.get('g') || '', term = (q.get('q') || '').trim().toLowerCase();
+  const all = archiveEntries().filter((e) => e.log.feedback).sort((a, b) => b.start - a.start);
+  const list = applyFilter(all, g, term, (e) => [e.log.feedback, e.name, e.genre].join(' '));
+  return `
+    <section class="hero"><div class="eyebrow">종료 기록에서 모아보기</div><h1>💡 비즈니스 아이디어</h1>
+      <p class="muted small" style="margin-top:4px">종료 기록의 '비즈니스 아이디어' 칸에 쓴 내용이 모두 여기에 모여요. (${all.length}개)</p></section>
+    ${filterBar('ideas', all, g, term, '🔍 아이디어 검색')}
+    <div class="cards">${list.map((e) => `
+      <a class="card note-card" href="#/session/${encodeURIComponent(e.id)}" style="${gvar(e.genre)}">
+        <div class="note-body">${esc(e.log.feedback)}</div>${noteMeta(e)}
+      </a>`).join('')}</div>
+    ${list.length ? '' : empty(term || g ? '조건에 맞는 아이디어가 없어요.' : '아직 아이디어가 없어요. 종료 기록을 쓸 때 <b>비즈니스 아이디어</b> 칸을 채워보세요.')}`;
+}
+
+function practiceEntries() {
+  const out = [];
+  for (const [id, r] of Object.entries(state.db.records)) {
+    if (!r.plan?.tasks || !r.meta) continue;
+    out.push({ key: id, id, ...r.meta, ...(state.lessonMap.get(id) || {}), tasks: r.plan.tasks, done: !!r.plan.tasksDone, scheduled: true });
+  }
+  for (const [k, p] of Object.entries(state.db.classPlans || {})) {
+    if (!p?.tasks) continue;
+    const from = rec(p.fromEventId).meta || {};
+    out.push({ key: 'cp:' + k, id: null, genre: from.genre || k.split('::')[0], name: from.name || k.split('::')[1], start: from.start || p.updatedAt, tasks: p.tasks, done: !!p.tasksDone, scheduled: false });
+  }
+  return out;
+}
+function practiceCard(e) {
+  const t0 = startOfDay(Date.now());
+  const when = e.scheduled ? `${relDay(e.start)} · ${fmtDate(e.start)}` : '다음 일정 미정';
+  const dday = e.scheduled && e.start >= t0 ? Math.round((startOfDay(e.start) - t0) / DAY) : null;
+  return `<div class="card note-card ${e.done ? 'done' : ''}" style="${gvar(e.genre)}">
+    <label class="check" style="padding:0">
+      <input type="checkbox" data-act-change="togglePractice" data-key="${esc(e.key)}" ${e.done ? 'checked' : ''}>
+      <div class="note-body grow">${esc(e.tasks)}</div>
+    </label>
+    <div class="note-meta">${genreChip(e.genre)}<span class="ellipsis">${esc(e.name)}</span>
+      <span class="tiny">${dday !== null ? `<b class="dday">${dday === 0 ? 'D-DAY' : 'D-' + dday}</b> ` : ''}${when}</span>
+      ${e.id ? `<a class="tiny" href="#/plan/${encodeURIComponent(e.id)}">계획 ›</a>` : ''}</div>
+  </div>`;
+}
+function viewPractice(q) {
+  const g = q.get('g') || '', term = (q.get('q') || '').trim().toLowerCase();
+  const t0 = startOfDay(Date.now());
+  const all = practiceEntries();
+  const list = applyFilter(all, g, term, (e) => [e.tasks, e.name, e.genre].join(' '));
+  const upcoming = list.filter((e) => !e.scheduled || e.start >= t0).sort((a, b) => (a.done - b.done) || (a.start - b.start));
+  const past = list.filter((e) => e.scheduled && e.start < t0).sort((a, b) => b.start - a.start);
+  const left = upcoming.filter((e) => !e.done).length;
+  return `
+    <section class="hero"><div class="eyebrow">수업 계획에서 모아보기</div><h1>🏠 수업 전까지 연습할 것</h1>
+      <p class="muted small" style="margin-top:4px">다가오는 수업 전까지 해야 할 연습 ${left}개 · 다 한 건 체크하세요.</p></section>
+    ${filterBar('practice', all, g, term, '🔍 연습 내용 검색')}
+    <h2>다가오는 수업</h2>
+    <div class="cards">${upcoming.map(practiceCard).join('')}</div>
+    ${upcoming.length ? '' : empty('다가오는 수업에 연습할 것이 없어요. 종료 기록이나 수업 계획에서 <b>수업 전까지 연습할 것</b>을 적어보세요.')}
+    ${past.length ? `<details style="margin-top:22px"><summary class="section-title" style="cursor:pointer">지난 연습 ${past.length}개</summary>
+      <div class="cards">${past.map(practiceCard).join('')}</div></details>` : ''}`;
+}
+
+/* ── 👥 관계인 정보 ── */
+const contactsList = () => Object.entries(state.db.contacts || {}).filter(([, c]) => !c.deleted).map(([id, c]) => ({ id, ...c }));
+function viewContacts(q) {
+  const term = (q.get('q') || '').trim().toLowerCase();
+  let list = contactsList();
+  if (term) list = list.filter((c) => [c.org, c.name, c.phone, c.email, c.note, state.db.orgNotes?.[c.org]?.note].join(' ').toLowerCase().includes(term));
+  const groups = new Map();
+  for (const c of list.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko'))) {
+    const k = c.org || '';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(c);
+  }
+  const orgs = [...groups.keys()].sort((a, b) => (!a) - (!b) || a.localeCompare(b, 'ko'));
+  return `
+    <section class="hero row between wrap">
+      <div><div class="eyebrow">기관 · 담당자</div><h1>👥 관계인 정보</h1></div>
+      <a class="btn primary sm" href="#/contacts/new">+ 관계인 추가</a>
+    </section>
+    <form data-form="filter" data-base="contacts" style="margin:14px 0 10px"><input type="search" name="q" value="${esc(term)}" placeholder="🔍 기관, 이름, 연락처, 메모 검색"></form>
+    ${orgs.map((org) => {
+      const on = state.db.orgNotes?.[org]?.note;
+      return `<section class="card org-group">
+        <div class="row between">
+          <h3>${org ? '🏢 ' + esc(org) : '기관 미지정'} <span class="tiny">${groups.get(org).length}명</span></h3>
+          ${org ? `<a class="btn ghost sm" href="#/org/${encodeURIComponent(org)}">${on ? '기관 메모 수정' : '+ 기관 메모'}</a>` : ''}
+        </div>
+        ${on ? `<div class="org-note">${esc(on)}</div>` : ''}
+        ${groups.get(org).map((c) => `
+          <div class="contact">
+            <a class="contact-main" href="#/contacts/${encodeURIComponent(c.id)}">
+              <b>${esc(c.name || '(이름 없음)')}</b>${c.role ? ` <span class="tiny">${esc(c.role)}</span>` : ''}
+              ${c.note ? `<div class="tiny contact-note">${esc(c.note)}</div>` : ''}
+            </a>
+            <div class="contact-links">
+              ${c.phone ? `<a href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}">📞 ${esc(c.phone)}</a>` : ''}
+              ${c.email ? `<a href="mailto:${esc(c.email)}">✉️ ${esc(c.email)}</a>` : ''}
+            </div>
+          </div>`).join('')}
+      </section>`;
+    }).join('')}
+    ${list.length ? '' : empty(term ? '검색 결과가 없어요.' : '아직 등록한 관계인이 없어요. <b>+ 관계인 추가</b>를 눌러 시작하세요.')}`;
+}
+function viewContactEdit(id) {
+  const isNew = id === 'new';
+  const c = isNew ? {} : state.db.contacts?.[id];
+  if (!c || c.deleted) return `<a class="btn ghost sm" href="#/contacts">← 관계인 정보</a>${empty('관계인을 찾을 수 없어요.')}`;
+  const orgs = [...new Set(contactsList().map((x) => x.org).filter(Boolean))];
+  return `
+    <a class="btn ghost sm" href="#/contacts">← 관계인 정보</a>
+    <section class="hero" style="margin-top:8px"><h1>${isNew ? '관계인 추가' : esc(c.name || c.org || '관계인')}</h1></section>
+    <form data-form="contact" data-id="${esc(id)}" style="margin-top:16px">
+      <datalist id="orgs">${orgs.map((o) => `<option value="${esc(o)}">`).join('')}</datalist>
+      <label class="field"><span>🏢 기관</span><input type="text" name="org" list="orgs" value="${esc(c.org)}" placeholder="예) ○○문화재단"></label>
+      <label class="field"><span>👤 담당자 이름</span><input type="text" name="name" value="${esc(c.name)}" placeholder="예) 홍길동"></label>
+      <label class="field"><span>직함 · 부서 <em>선택</em></span><input type="text" name="role" value="${esc(c.role)}" placeholder="예) 교육팀 과장"></label>
+      <label class="field"><span>📞 연락처</span><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="010-0000-0000"></label>
+      <label class="field"><span>✉️ 메일주소</span><input type="email" name="email" value="${esc(c.email)}" placeholder="name@example.com"></label>
+      <label class="field"><span>📝 비고 <em>이 담당자에 대한 메모</em></span><textarea name="note" rows="4">${esc(c.note)}</textarea></label>
+      <p class="tiny">기관 전체에 대한 메모는 목록에서 기관 이름 옆 <b>기관 메모</b>로 남길 수 있어요.</p>
+      <div class="sticky-actions">
+        <button class="btn primary grow" type="submit">저장</button>
+        ${isNew ? '' : `<button class="btn danger" type="button" data-act="deleteContact" data-id="${esc(id)}">삭제</button>`}
+      </div>
+    </form>`;
+}
+function viewOrgNote(org) {
+  const n = state.db.orgNotes?.[org]?.note || '';
+  const people = contactsList().filter((c) => c.org === org);
+  return `
+    <a class="btn ghost sm" href="#/contacts">← 관계인 정보</a>
+    <section class="hero" style="margin-top:8px"><div class="eyebrow">기관 메모</div><h1>🏢 ${esc(org)}</h1>
+      <p class="muted small">담당자 ${people.length}명: ${people.map((p) => esc(p.name)).join(', ') || '-'}</p></section>
+    <form data-form="orgNote" data-org="${esc(org)}" style="margin-top:16px">
+      <label class="field"><span>📝 비고 <em>기관에 대한 메모 (협업 이력, 계약 조건, 특이사항 등)</em></span><textarea name="note" rows="8">${esc(n)}</textarea></label>
+      <div class="sticky-actions"><button class="btn primary grow" type="submit">저장</button></div>
+    </form>`;
+}
+
 const viewNotFound = () => `<a class="btn ghost sm" href="#/today">← 오늘</a>${empty('수업을 찾을 수 없어요. 캘린더에서 삭제되었거나 조회 범위 밖일 수 있어요.<br><br><button class="btn sm" data-act="refresh">새로고침</button>')}`;
 
 /* ───────────── router & render ───────────── */
@@ -885,7 +1071,7 @@ function route() {
   const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
   return { parts, q: new URLSearchParams(qs || '') };
 }
-const isEditor = (parts) => (parts[0] === 'log' || parts[0] === 'plan') && parts[1];
+const isEditor = (parts) => ['log', 'plan', 'contacts', 'org'].includes(parts[0]) && parts[1];
 let lastRouteKey = '';
 function render({ soft = false } = {}) {
   const { parts, q } = route();
@@ -895,8 +1081,9 @@ function render({ soft = false } = {}) {
   lastRouteKey = key;
   const app = $('#app');
   const top = parts[0] || 'today';
-  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === (top === 'log' || top === 'session' ? 'today' : top)));
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ log: 'today', session: 'today', org: 'contacts' }[top] || top)));
   $('#nav').hidden = state.mode === 'none';
+  $('#settingsFab').hidden = state.mode === 'none';
   if (state.mode === 'none') { app.innerHTML = viewWelcome(); return; }
   if (!state.lastSync && state.loading) { app.innerHTML = `<div class="empty"><span class="spinner"></span> 캘린더를 불러오는 중…</div>`; return; }
   const v = {
@@ -904,6 +1091,10 @@ function render({ soft = false } = {}) {
     log: () => viewLog(parts[1], q),
     plan: () => (parts[1] ? viewPlanEdit(parts[1], q) : viewPlanList()),
     archive: () => viewArchive(q),
+    ideas: () => viewIdeas(q),
+    practice: () => viewPractice(q),
+    contacts: () => (parts[1] ? viewContactEdit(parts[1]) : viewContacts(q)),
+    org: () => viewOrgNote(parts[1]),
     session: () => viewSession(parts[1]),
     settings: () => {
       // 설정을 열 때 캘린더 목록을 다시 불러와 새로 공유받은 캘린더를 보여줌
@@ -931,7 +1122,7 @@ async function connectGoogle() {
     state.mode = 'google';
     LS.set('mode', 'google');
     LS.del('demoSeeded');
-    if (LS.get('wasDemo', false)) { state.db = { version: 1, records: {}, classPlans: {} }; LS.del('wasDemo'); }
+    if (LS.get('wasDemo', false)) { state.db = { version: 1, records: {}, classPlans: {}, contacts: {}, orgNotes: {} }; LS.del('wasDemo'); }
     render();
     await Promise.all([fetchCalendars().catch(() => {}), syncDrive()]);
     await refresh();
@@ -954,7 +1145,7 @@ const actions = {
   demo: () => { state.mode = 'demo'; LS.set('mode', 'demo'); LS.set('wasDemo', true); location.hash = '#/today'; refresh(); },
   exitDemo: () => {
     if (!confirm('데모를 종료하고 데모 기록을 지울까요?')) return;
-    state.mode = 'none'; state.db = { version: 1, records: {}, classPlans: {} }; state.lessons = []; state.lessonMap = new Map();
+    state.mode = 'none'; state.db = { version: 1, records: {}, classPlans: {}, contacts: {}, orgNotes: {} }; state.lessons = []; state.lessonMap = new Map();
     ['mode', 'db', 'demoSeeded', 'demoAnchor', 'notified', 'wasDemo'].forEach(LS.del);
     location.hash = ''; render();
   },
@@ -966,6 +1157,14 @@ const actions = {
     location.hash = ''; render();
   },
   refresh: () => refresh(),
+  deleteContact: (el) => {
+    if (!confirm('이 관계인 정보를 삭제할까요?')) return;
+    const c = state.db.contacts[el.dataset.id];
+    state.db.contacts[el.dataset.id] = { ...c, deleted: true, updatedAt: Date.now() }; // 동기화를 위해 삭제 표시만
+    saveDb();
+    toast('삭제했어요');
+    location.hash = '#/contacts';
+  },
   reloadCals: async () => {
     try { await fetchCalendars(); render({ soft: true }); toast(`캘린더 ${state.calendars.length}개를 불러왔어요`); }
     catch (e) { toast(e.message, 'err'); }
@@ -981,11 +1180,11 @@ const actions = {
   },
   exportJson: () => download(`dancelog-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(state.db, null, 2), 'application/json'),
   exportCsv: () => {
-    const cols = ['날짜', '시간', '장르', '수업', '출석', '배운 것', '잘된 점', '어려웠던 점', '강사 피드백', '컨디션', '만족도', '링크', '키워드'];
+    const cols = ['날짜', '시간', '장르', '수업', '장소', '출석', '수업 내용', '잘된 점', '어려웠던 점', '비즈니스 아이디어', '수업 전 연습', '컨디션', '만족도', '링크', '키워드'];
     const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = archiveEntries().sort((a, b) => a.start - b.start).map((e) => [
-      new Date(e.start).toLocaleDateString('ko-KR'), fmtRange(e), e.genre, e.name, e.log.attended === false ? '결석' : '출석',
-      e.log.learned, e.log.good, e.log.hard, e.log.feedback, e.log.condition, e.log.satisfaction, e.log.links, (e.log.tags || []).join(', '),
+      new Date(e.start).toLocaleDateString('ko-KR'), fmtRange(e), e.genre, e.name, e.log.place || e.plan?.place || e.location || '', e.log.attended === false ? '결석' : '출석',
+      e.log.learned, e.log.good, e.log.hard, e.log.feedback, e.plan?.tasks || '', e.log.condition, e.log.satisfaction, e.log.links, (e.log.tags || []).join(', '),
     ].map(q).join(','));
     download(`dancelog-${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + [cols.map(q).join(','), ...rows].join('\r\n'), 'text/csv');
   },
@@ -999,6 +1198,18 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('change', async (e) => {
   const el = e.target;
+  if (el.dataset.actChange === 'togglePractice') {
+    const k = el.dataset.key;
+    if (k.startsWith('cp:')) {
+      const p = state.db.classPlans[k.slice(3)];
+      if (p) { p.tasksDone = el.checked; p.updatedAt = Date.now(); saveDb(); }
+    } else {
+      const plan = { ...rec(k).plan, tasksDone: el.checked };
+      touch(k, { plan });
+    }
+    el.closest('.note-card')?.classList.toggle('done', el.checked);
+    return;
+  }
   if (el.dataset.actChange === 'importJson') {
     try {
       const data = JSON.parse(await el.files[0].text());
@@ -1045,6 +1256,7 @@ function formSessionLog(fd, s) {
   const plan = rec(s.id).plan;
   return {
     attended: !fd.get('absent'),
+    place: String(fd.get('place') || '').trim(),
     learned: fd.get('learned').trim(),
     good: fd.get('good').trim(),
     hard: fd.get('hard').trim(),
@@ -1059,8 +1271,8 @@ function formSessionLog(fd, s) {
   };
 }
 function formPlan(fd, fromId) {
-  const plan = { goals: lines(fd.get('nGoals')), tasks: String(fd.get('nTasks') || '').trim(), prep: String(fd.get('nPrep') || '').trim(), fromEventId: fromId, updatedAt: Date.now() };
-  return plan.goals.length || plan.tasks || plan.prep ? plan : null;
+  const plan = { place: String(fd.get('nPlace') || '').trim(), goals: lines(fd.get('nGoals')), tasks: String(fd.get('nTasks') || '').trim(), prep: String(fd.get('nPrep') || '').trim(), fromEventId: fromId, updatedAt: Date.now() };
+  return plan.place || plan.goals.length || plan.tasks || plan.prep ? plan : null;
 }
 async function savePlanFor(target, plan, toCal) {
   touch(target.id, { meta: metaOf(target), plan });
@@ -1087,10 +1299,38 @@ const forms = {
   async plan(f) {
     const id = f.dataset.id, s = sessionById(id), fd = new FormData(f);
     f.querySelector('[type=submit]').disabled = true;
-    const plan = formPlan(fd, rec(id).plan?.fromEventId || null) || { goals: [], tasks: '', prep: '', updatedAt: Date.now() };
+    const old = rec(id).plan;
+    const plan = formPlan(fd, old?.fromEventId || null) || { goals: [], tasks: '', prep: '', updatedAt: Date.now() };
+    if (old?.tasksDone && plan.tasks === old.tasks) plan.tasksDone = true;
     await savePlanFor(s, plan, !!fd.get('toCal'));
     toast('계획을 저장했어요');
     location.hash = '#/plan';
+  },
+  filter(f) {
+    const inp = f.querySelector('input');
+    const p = new URLSearchParams();
+    if (inp.dataset.g) p.set('g', inp.dataset.g);
+    if (inp.value.trim()) p.set('q', inp.value.trim());
+    location.hash = `#/${f.dataset.base}?${p}`;
+  },
+  contact(f) {
+    const fd = new FormData(f);
+    const c = Object.fromEntries(['org', 'name', 'role', 'phone', 'email', 'note'].map((k) => [k, String(fd.get(k) || '').trim()]));
+    if (!c.org && !c.name) return toast('기관이나 담당자 이름 중 하나는 입력해주세요', 'err');
+    let id = f.dataset.id;
+    const now = Date.now();
+    if (id === 'new') id = 'c' + now.toString(36) + Math.random().toString(36).slice(2, 6);
+    state.db.contacts ||= {};
+    state.db.contacts[id] = { ...(state.db.contacts[id] || { createdAt: now }), ...c, updatedAt: now };
+    saveDb();
+    toast('저장했어요');
+    location.hash = '#/contacts';
+  },
+  orgNote(f) {
+    (state.db.orgNotes ||= {})[f.dataset.org] = { note: String(new FormData(f).get('note') || '').trim(), updatedAt: Date.now() };
+    saveDb();
+    toast('기관 메모를 저장했어요');
+    location.hash = '#/contacts';
   },
   search(f) {
     const inp = f.querySelector('input');
@@ -1100,6 +1340,13 @@ const forms = {
     location.hash = '#/archive?' + p;
   },
 };
+// 종료 기록의 장소를 바꾸면, 직접 손대지 않은 '다음 수업 장소'도 같이 바뀌게
+document.addEventListener('input', (e) => {
+  const f = e.target.form;
+  if (!f || f.dataset.form !== 'log') return;
+  if (e.target.name === 'nPlace') e.target.dataset.touched = '1';
+  if (e.target.name === 'place' && f.nPlace && !f.nPlace.dataset.touched) f.nPlace.value = e.target.value;
+});
 document.addEventListener('submit', (e) => {
   const f = e.target;
   if (!f.dataset.form || !forms[f.dataset.form]) return;
