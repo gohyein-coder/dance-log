@@ -106,3 +106,6 @@ cd dance-log && python3 -m http.server 8080
 | `style.css` | 스타일 (다크 모드 지원) |
 | `config.js` | OAuth 클라이언트 ID 설정 |
 | `sw.js`, `manifest.webmanifest`, `icons/` | PWA (설치, 오프라인, 알림 클릭 처리) |
+
+## 글꼴
+[Pretendard](https://github.com/orioncactus/pretendard) (SIL Open Font License 1.1) 웹용 다이내믹 서브셋을 `fonts/pretendard/`에 포함했습니다. 라이선스 전문: `fonts/pretendard/LICENSE.txt`
