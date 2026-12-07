@@ -58,7 +58,7 @@ const state = {
   mode: LS.get('mode', 'none'), // none | demo | google
   settings: { ...DEFAULT_SETTINGS, ...LS.get('settings', {}) },
   token: LS.get('token', null),
-  db: { contacts: {}, orgNotes: {}, ...LS.get('db', { version: 1, records: {}, classPlans: {} }) },
+  db: { contacts: {}, orgNotes: {}, ideas: {}, practices: {}, order: {}, ...LS.get('db', { version: 1, records: {}, classPlans: {} }) },
   lessons: [], lessonMap: new Map(), reminders: [], calendars: [],
   driveGranted: LS.get('driveGranted', true), account: null, driveSyncedAt: 0, driveError: null,
   loading: false, lastSync: 0, error: null, driveId: null, driveOk: null,
@@ -231,7 +231,12 @@ function saveDb() {
 }
 function mergeDb(a, b) {
   const out = { version: 1, records: { ...(a.records || {}) }, classPlans: { ...(a.classPlans || {}) }, contacts: { ...(a.contacts || {}) }, orgNotes: { ...(a.orgNotes || {}) } };
-  for (const k of ['contacts', 'orgNotes']) {
+  for (const k of ['ideas', 'practices']) out[k] = { ...(a[k] || {}) };
+  out.order = { ...(a.order || {}) };
+  for (const [name, o] of Object.entries(b.order || {})) {
+    if (!out.order[name] || (o.updatedAt || 0) > (out.order[name].updatedAt || 0)) out.order[name] = o;
+  }
+  for (const k of ['contacts', 'orgNotes', 'ideas', 'practices']) {
     for (const [id, c] of Object.entries(b[k] || {})) {
       if (!out[k][id] || (c.updatedAt || 0) > (out[k][id].updatedAt || 0)) out[k][id] = c;
     }
@@ -1026,22 +1031,70 @@ function filterBar(base, all, g, term, placeholder) {
 }
 const applyFilter = (list, g, term, text) => list.filter((e) => (!g || e.genre === g) && (!term || text(e).toLowerCase().includes(term)));
 
+/* 카드 순서 (드래그로 정한 우선순위, Drive 동기화) */
+function ordered(list, name) {
+  const pos = new Map((state.db.order?.[name]?.keys || []).map((k, i) => [k, i]));
+  const fresh = list.filter((e) => !pos.has(e.key));            // 새로 생긴 카드는 맨 앞
+  const known = list.filter((e) => pos.has(e.key)).sort((x, y) => pos.get(x.key) - pos.get(y.key));
+  return [...fresh, ...known];
+}
+function saveOrder(name, domKeys) {
+  const set = new Set(domKeys);
+  const old = state.db.order?.[name]?.keys || [];
+  (state.db.order ||= {})[name] = { keys: [...domKeys, ...old.filter((k) => !set.has(k))], updatedAt: Date.now() };
+  saveDb();
+}
+const dragHandle = `<span class="drag-handle" title="끌어서 순서 바꾸기" aria-label="끌어서 순서 바꾸기">⠿</span>`;
+const FREE = '직접 작성';
+
+/* ── 💡 비즈니스 아이디어 ── */
+function ideaEntries() {
+  const fromLogs = archiveEntries().filter((e) => e.log.feedback)
+    .map((e) => ({ key: 'r:' + e.id, sid: e.id, text: e.log.feedback, genre: e.genre, name: e.name, start: e.start, at: e.start }));
+  const free = Object.entries(state.db.ideas || {}).filter(([, i]) => !i.deleted)
+    .map(([id, i]) => ({ key: 'i:' + id, fid: id, text: i.text, genre: FREE, name: '', start: i.createdAt, at: i.createdAt, free: true }));
+  return [...fromLogs, ...free].sort((x, y) => y.at - x.at);
+}
+function ideaCard(e) {
+  const href = e.free ? `#/idea/${encodeURIComponent(e.fid)}` : `#/session/${encodeURIComponent(e.sid)}`;
+  return `<div class="card note-card" data-okey="${esc(e.key)}" style="${gvar(e.genre)}">
+    <div class="note-head">${e.free ? `<div class="note-date when-line sm">${dateParts(e.start, { noD: true })}<span>작성</span></div>` : noteDate(e.start)}${dragHandle}</div>
+    <a class="note-body" href="${href}">${esc(e.text)}</a>
+    <div class="note-meta">${e.free ? `<span class="chip">✏️ 직접 작성</span><a class="tiny" href="${href}">수정 ›</a>` : `${genreChip(e.genre)}<span class="ellipsis">${esc(e.name)}</span>`}</div>
+  </div>`;
+}
 function viewIdeas(q) {
   const g = q.get('g') || '', term = (q.get('q') || '').trim().toLowerCase();
-  const all = archiveEntries().filter((e) => e.log.feedback).sort((a, b) => b.start - a.start);
-  const list = applyFilter(all, g, term, (e) => [e.log.feedback, e.name, e.genre].join(' '));
+  const all = ideaEntries();
+  const list = ordered(applyFilter(all, g, term, (e) => [e.text, e.name, e.genre].join(' ')), 'ideas');
   return `
-    <section class="hero"><div class="eyebrow">종료 기록에서 모아보기</div><h1>💡 비즈니스 아이디어</h1>
-      <p class="muted small" style="margin-top:4px">종료 기록의 '비즈니스 아이디어' 칸에 쓴 내용이 모두 여기에 모여요. (${all.length}개)</p></section>
+    <section class="hero row between wrap">
+      <div><div class="eyebrow">종료 기록 + 직접 작성</div><h1>💡 비즈니스 아이디어</h1>
+        <p class="muted small" style="margin-top:4px">${all.length}개 · <b>⠿</b>를 끌어서 우선순위대로 정렬하세요.</p></div>
+      <a class="btn primary sm" href="#/idea/new">+ 아이디어 추가</a>
+    </section>
     ${filterBar('ideas', all, g, term, '🔍 아이디어 검색')}
-    <div class="cards">${list.map((e) => `
-      <a class="card note-card" href="#/session/${encodeURIComponent(e.id)}" style="${gvar(e.genre)}">
-        ${noteDate(e.start)}
-        <div class="note-body">${esc(e.log.feedback)}</div>${noteMeta(e)}
-      </a>`).join('')}</div>
-    ${list.length ? '' : empty(term || g ? '조건에 맞는 아이디어가 없어요.' : '아직 아이디어가 없어요. 종료 기록을 쓸 때 <b>비즈니스 아이디어</b> 칸을 채워보세요.')}`;
+    <div class="cards" data-sortable="ideas">${list.map(ideaCard).join('')}</div>
+    ${list.length ? '' : empty(term || g ? '조건에 맞는 아이디어가 없어요.' : '아직 아이디어가 없어요. <b>+ 아이디어 추가</b>를 누르거나, 종료 기록의 <b>비즈니스 아이디어</b> 칸을 채워보세요.')}`;
+}
+function viewIdeaEdit(id) {
+  const isNew = id === 'new';
+  const it = isNew ? {} : state.db.ideas?.[id];
+  if (!it || it.deleted) return `<a class="btn ghost sm" href="#/ideas">← 아이디어</a>${empty('아이디어를 찾을 수 없어요.')}`;
+  return `
+    <a class="btn ghost sm" href="#/ideas">← 아이디어</a>
+    <section class="hero" style="margin-top:8px"><h1>💡 ${isNew ? '아이디어 추가' : '아이디어 수정'}</h1>
+      ${isNew ? '' : `<div class="when-line sm" style="margin-top:6px">${dateParts(it.createdAt, { noD: true })}<span>작성</span></div>`}</section>
+    <form data-form="idea" data-id="${esc(id)}" style="margin-top:16px">
+      <label class="field"><span>아이디어 <em>첫 줄이 제목처럼 보여요</em></span><textarea name="text" rows="6" placeholder="예) 직장인 대상 4주 완성 K-POP 클래스" required>${esc(it.text)}</textarea></label>
+      <div class="sticky-actions">
+        <button class="btn primary grow" type="submit">저장</button>
+        ${isNew ? '' : `<button class="btn danger" type="button" data-act="deleteIdea" data-id="${esc(id)}">삭제</button>`}
+      </div>
+    </form>`;
 }
 
+/* ── 🏠 연습할 것 ── */
 function practiceEntries() {
   const out = [];
   for (const [id, r] of Object.entries(state.db.records)) {
@@ -1055,35 +1108,70 @@ function practiceEntries() {
   }
   return out;
 }
-function practiceCard(e) {
-  const t0 = startOfDay(Date.now());
-  return `<div class="card note-card ${e.done ? 'done' : ''}" style="${gvar(e.genre)}">
-    ${e.scheduled ? noteDate(e.start, e.end ? `<span class="tm">${fmtTime(e.start)}</span>` : '') : '<div class="note-date"><b>다음 일정 미정</b></div>'}
+const freePractices = () => Object.entries(state.db.practices || {}).filter(([, x]) => !x.deleted)
+  .map(([id, x]) => ({ key: 'p:' + id, fid: id, tasks: x.text, done: !!x.done, genre: FREE, name: '', start: x.createdAt, free: true }))
+  .sort((a, b) => b.start - a.start); // 새로 추가한 연습이 맨 위
+function practiceCard(e, { sortable = false } = {}) {
+  const head = e.free ? `<div class="note-date"><span class="chip">📌 직접 추가</span></div>`
+    : e.scheduled ? noteDate(e.start, e.end ? `<span class="tm">${fmtTime(e.start)}</span>` : '') : '<div class="note-date"><b>다음 일정 미정</b></div>';
+  return `<div class="card note-card ${e.done ? 'done' : ''} ${e.free ? 'free' : ''}" data-okey="${esc(e.key)}" style="${gvar(e.genre)}">
+    <div class="note-head">${head}${sortable ? dragHandle : ''}</div>
     <label class="check" style="padding:0">
       <input type="checkbox" data-act-change="togglePractice" data-key="${esc(e.key)}" ${e.done ? 'checked' : ''}>
       <div class="note-body grow">${esc(e.tasks)}</div>
     </label>
-    <div class="note-meta">${genreChip(e.genre)}<span class="ellipsis">${esc(e.name)}</span>
-      ${e.id ? `<a class="tiny" href="#/plan/${encodeURIComponent(e.id)}">계획 ›</a>` : ''}</div>
+    <div class="note-meta">${e.free ? `<a class="tiny" href="#/drill/${encodeURIComponent(e.fid)}">수정 ›</a>`
+      : `${genreChip(e.genre)}<span class="ellipsis">${esc(e.name)}</span>${e.id ? `<a class="tiny" href="#/plan/${encodeURIComponent(e.id)}">계획 ›</a>` : ''}`}</div>
   </div>`;
 }
 function viewPractice(q) {
   const g = q.get('g') || '', term = (q.get('q') || '').trim().toLowerCase();
   const t0 = startOfDay(Date.now());
-  const all = practiceEntries();
+  const free = freePractices();
+  const all = [...practiceEntries(), ...free];
   const list = applyFilter(all, g, term, (e) => [e.tasks, e.name, e.genre].join(' '));
-  const upcoming = list.filter((e) => !e.scheduled || e.start >= t0).sort((a, b) => (a.done - b.done) || (a.start - b.start));
-  const past = list.filter((e) => e.scheduled && e.start < t0).sort((a, b) => b.start - a.start);
-  const left = upcoming.filter((e) => !e.done).length;
+  // 직접 추가한 연습: 우선순위 순서 유지, 다 한 건 뒤로 → 위에 최대 3개
+  const fr = ordered(list.filter((e) => e.free), 'practiceFree');
+  const freeSorted = [...fr.filter((e) => !e.done), ...fr.filter((e) => e.done)];
+  const showAll = q.get('all') === '1';
+  const plan = list.filter((e) => !e.free);
+  const upcoming = ordered(plan.filter((e) => !e.scheduled || e.start >= t0).sort((a, b) => (a.done - b.done) || (a.start - b.start)), 'practiceUp');
+  const past = plan.filter((e) => e.scheduled && e.start < t0).sort((a, b) => b.start - a.start);
+  const left = upcoming.filter((e) => !e.done).length + free.filter((e) => !e.done).length;
+  const allHref = `#/practice?${new URLSearchParams({ ...(g ? { g } : {}), ...(term ? { q: term } : {}), ...(showAll ? {} : { all: '1' }) })}`;
   return `
-    <section class="hero"><div class="eyebrow">수업 계획에서 모아보기</div><h1>🏠 수업 전까지 연습할 것</h1>
-      <p class="muted small" style="margin-top:4px">다가오는 수업 전까지 해야 할 연습 ${left}개 · 다 한 건 체크하세요.</p></section>
+    <section class="hero row between wrap">
+      <div><div class="eyebrow">수업 계획 + 직접 추가</div><h1>🏠 연습할 것</h1>
+        <p class="muted small" style="margin-top:4px">남은 연습 ${left}개 · <b>⠿</b>를 끌어서 우선순위를 바꾸고, 다 한 건 체크하세요.</p></div>
+      <a class="btn primary sm" href="#/drill/new">+ 연습 추가</a>
+    </section>
     ${filterBar('practice', all, g, term, '🔍 연습 내용 검색')}
+    ${freeSorted.length ? `
+      <h2>📌 직접 추가한 연습 <span class="tiny" style="font-weight:600">${freeSorted.length > 3 && !showAll ? `상위 3개 / 전체 ${freeSorted.length}개` : `${freeSorted.length}개`}</span></h2>
+      <div class="cards ${showAll ? '' : 'top3'}" data-sortable="practiceFree">${freeSorted.map((e) => practiceCard(e, { sortable: true })).join('')}</div>
+      ${freeSorted.length > 3 ? `<a class="btn ghost sm" href="${allHref}" style="margin-top:8px">${showAll ? '상위 3개만 보기' : `나머지 ${freeSorted.length - 3}개 더 보기`}</a>` : ''}` : ''}
     <h2>다가오는 수업</h2>
-    <div class="cards">${upcoming.map(practiceCard).join('')}</div>
+    <div class="cards" data-sortable="practiceUp">${upcoming.map((e) => practiceCard(e, { sortable: true })).join('')}</div>
     ${upcoming.length ? '' : empty('다가오는 수업에 연습할 것이 없어요. 종료 기록이나 수업 계획에서 <b>수업 전까지 연습할 것</b>을 적어보세요.')}
     ${past.length ? `<details style="margin-top:22px"><summary class="section-title" style="cursor:pointer">지난 연습 ${past.length}개</summary>
-      <div class="cards">${past.map(practiceCard).join('')}</div></details>` : ''}`;
+      <div class="cards">${past.map((e) => practiceCard(e)).join('')}</div></details>` : ''}`;
+}
+function viewDrillEdit(id) {
+  const isNew = id === 'new';
+  const it = isNew ? {} : state.db.practices?.[id];
+  if (!it || it.deleted) return `<a class="btn ghost sm" href="#/practice">← 연습할 것</a>${empty('연습을 찾을 수 없어요.')}`;
+  return `
+    <a class="btn ghost sm" href="#/practice">← 연습할 것</a>
+    <section class="hero" style="margin-top:8px"><h1>🏠 ${isNew ? '연습 추가' : '연습 수정'}</h1>
+      <p class="muted small">수업 계획과 상관없이 따로 챙길 연습이에요. 연습 탭 맨 위에 최대 3개까지 먼저 보여요.</p></section>
+    <form data-form="drill" data-id="${esc(id)}" style="margin-top:16px">
+      <label class="field"><span>연습할 것</span><textarea name="text" rows="4" placeholder="예) 매일 아이솔레이션 10분" required>${esc(it.text)}</textarea></label>
+      ${isNew ? '' : `<label class="check"><input type="checkbox" name="done" ${it.done ? 'checked' : ''}><span>다 했어요</span></label>`}
+      <div class="sticky-actions">
+        <button class="btn primary grow" type="submit">저장</button>
+        ${isNew ? '' : `<button class="btn danger" type="button" data-act="deleteDrill" data-id="${esc(id)}">삭제</button>`}
+      </div>
+    </form>`;
 }
 
 /* ── 👥 관계인 정보 ── */
@@ -1173,17 +1261,17 @@ function route() {
   const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
   return { parts, q: new URLSearchParams(qs || '') };
 }
-const isEditor = (parts) => ['log', 'plan', 'contacts', 'org'].includes(parts[0]) && parts[1];
+const isEditor = (parts) => ['log', 'plan', 'contacts', 'org', 'idea', 'drill'].includes(parts[0]) && parts[1];
 let lastRouteKey = '';
 function render({ soft = false } = {}) {
   const { parts, q } = route();
   const key = location.hash;
   // 백그라운드 새로고침 때 작성 중인 폼을 지우지 않도록
-  if (soft && key === lastRouteKey && isEditor(parts) && document.querySelector('#app form')) { updateBadge(); return; }
+  if (soft && key === lastRouteKey && ((isEditor(parts) && document.querySelector('#app form')) || state.dragging)) { updateBadge(); return; }
   lastRouteKey = key;
   const app = $('#app');
   const top = parts[0] || 'today';
-  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ log: 'today', session: 'today', org: 'contacts' }[top] || top)));
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ log: 'today', session: 'today', org: 'contacts', idea: 'ideas', drill: 'practice' }[top] || top)));
   $('#nav').hidden = state.mode === 'none';
   $('#settingsFab').hidden = state.mode === 'none';
   if (state.mode === 'none') { app.innerHTML = viewWelcome(); return; }
@@ -1195,6 +1283,8 @@ function render({ soft = false } = {}) {
     archive: () => viewArchive(q),
     ideas: () => viewIdeas(q),
     practice: () => viewPractice(q),
+    idea: () => viewIdeaEdit(parts[1]),
+    drill: () => viewDrillEdit(parts[1]),
     contacts: () => (parts[1] ? viewContactEdit(parts[1]) : viewContacts(q)),
     org: () => viewOrgNote(parts[1]),
     session: () => viewSession(parts[1]),
@@ -1209,9 +1299,28 @@ function render({ soft = false } = {}) {
   }[top] || viewToday;
   const y = soft ? window.scrollY : 0;
   app.innerHTML = v();
+  initSortables();
   window.scrollTo(0, y);
   updateBadge();
 }
+// 카드 드래그 정렬 (손잡이 ⠿를 잡고 이동, 터치 지원)
+function initSortables() {
+  if (!window.Sortable) return;
+  document.querySelectorAll('#app [data-sortable]').forEach((el) => {
+    Sortable.create(el, {
+      handle: '.drag-handle', animation: 160, ghostClass: 'drag-ghost', chosenClass: 'drag-chosen',
+      forceFallback: true, fallbackOnBody: true, scrollSensitivity: 80,
+      onStart: () => { state.dragging = true; document.body.classList.add("is-dragging"); },
+      onEnd: () => {
+        state.dragging = false; document.body.classList.remove("is-dragging");
+        saveOrder(el.dataset.sortable, [...el.children].map((c) => c.dataset.okey).filter(Boolean));
+      },
+    });
+  });
+}
+// 휴대폰: 손잡이(⠿)를 잡은 동안에는 화면이 스크롤되지 않게 (스크롤이 드래그를 취소하지 않도록)
+document.addEventListener('touchstart', (e) => { if (e.target.closest?.('.drag-handle')) e.preventDefault(); }, { passive: false });
+document.addEventListener('touchmove', (e) => { if (state.dragging) e.preventDefault(); }, { passive: false });
 function renderSyncIndicator() {
   const b = $('#syncBtn');
   if (b) b.innerHTML = '<span class="spinner"></span> 동기화 중';
@@ -1224,7 +1333,7 @@ async function connectGoogle() {
     state.mode = 'google';
     LS.set('mode', 'google');
     LS.del('demoSeeded');
-    if (LS.get('wasDemo', false)) { state.db = { version: 1, records: {}, classPlans: {}, contacts: {}, orgNotes: {} }; LS.del('wasDemo'); }
+    if (LS.get('wasDemo', false)) { state.db = { version: 1, records: {}, classPlans: {}, contacts: {}, orgNotes: {}, ideas: {}, practices: {}, order: {} }; LS.del('wasDemo'); }
     render();
     await fetchCalendars().catch(() => {});
     await refresh(); // 캘린더 + Drive 기록 동기화
@@ -1247,7 +1356,7 @@ const actions = {
   demo: () => { state.mode = 'demo'; LS.set('mode', 'demo'); LS.set('wasDemo', true); location.hash = '#/today'; refresh(); },
   exitDemo: () => {
     if (!confirm('데모를 종료하고 데모 기록을 지울까요?')) return;
-    state.mode = 'none'; state.db = { version: 1, records: {}, classPlans: {}, contacts: {}, orgNotes: {} }; state.lessons = []; state.lessonMap = new Map();
+    state.mode = 'none'; state.db = { version: 1, records: {}, classPlans: {}, contacts: {}, orgNotes: {}, ideas: {}, practices: {}, order: {} }; state.lessons = []; state.lessonMap = new Map();
     ['mode', 'db', 'demoSeeded', 'demoAnchor', 'notified', 'wasDemo'].forEach(LS.del);
     location.hash = ''; render();
   },
@@ -1263,6 +1372,16 @@ const actions = {
   regrant: async () => {
     try { await requestToken('consent'); state.driveOk = null; await refresh(); render({ soft: true }); }
     catch (e) { toast(e.message, 'err'); }
+  },
+  deleteIdea: (el) => {
+    if (!confirm('이 아이디어를 삭제할까요?')) return;
+    state.db.ideas[el.dataset.id] = { ...state.db.ideas[el.dataset.id], deleted: true, updatedAt: Date.now() };
+    saveDb(); toast('삭제했어요'); location.hash = '#/ideas';
+  },
+  deleteDrill: (el) => {
+    if (!confirm('이 연습을 삭제할까요?')) return;
+    state.db.practices[el.dataset.id] = { ...state.db.practices[el.dataset.id], deleted: true, updatedAt: Date.now() };
+    saveDb(); toast('삭제했어요'); location.hash = '#/practice';
   },
   deleteContact: (el) => {
     if (!confirm('이 관계인 정보를 삭제할까요?')) return;
@@ -1307,7 +1426,12 @@ document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.dataset.actChange === 'togglePractice') {
     const k = el.dataset.key;
-    if (k.startsWith('cp:')) {
+    if (k.startsWith('p:')) {
+      const x = state.db.practices[k.slice(2)];
+      if (x) { x.done = el.checked; x.updatedAt = Date.now(); saveDb(); }
+      // 다 한 연습은 뒤로 보내서 상위 3개 자리를 비워줌
+      setTimeout(() => render({ soft: true }), 250);
+    } else if (k.startsWith('cp:')) {
       const p = state.db.classPlans[k.slice(3)];
       if (p) { p.tasksDone = el.checked; p.updatedAt = Date.now(); saveDb(); }
     } else {
@@ -1432,6 +1556,27 @@ const forms = {
     saveDb();
     toast('저장했어요');
     location.hash = '#/contacts';
+  },
+  idea(f) {
+    const text = String(new FormData(f).get('text') || '').trim();
+    if (!text) return toast('내용을 입력해주세요', 'err');
+    let id = f.dataset.id; const now = Date.now();
+    if (id === 'new') id = 'i' + now.toString(36) + Math.random().toString(36).slice(2, 6);
+    state.db.ideas ||= {};
+    state.db.ideas[id] = { ...(state.db.ideas[id] || { createdAt: now }), text, updatedAt: now };
+    saveDb(); toast('아이디어를 저장했어요'); location.hash = '#/ideas';
+  },
+  drill(f) {
+    const fd = new FormData(f);
+    const text = String(fd.get('text') || '').trim();
+    if (!text) return toast('내용을 입력해주세요', 'err');
+    let id = f.dataset.id; const now = Date.now();
+    const isNew = id === 'new';
+    if (isNew) id = 'p' + now.toString(36) + Math.random().toString(36).slice(2, 6);
+    state.db.practices ||= {};
+    const cur = state.db.practices[id] || { createdAt: now, done: false };
+    state.db.practices[id] = { ...cur, text, done: isNew ? false : !!fd.get('done'), updatedAt: now };
+    saveDb(); toast('연습을 저장했어요'); location.hash = '#/practice';
   },
   orgNote(f) {
     (state.db.orgNotes ||= {})[f.dataset.org] = { note: String(new FormData(f).get('note') || '').trim(), updatedAt: Date.now() };

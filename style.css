@@ -315,3 +315,22 @@ h2.band.band-today { background: var(--ink); color: var(--bg); }
 .sync-box { margin: 10px 0 14px; padding: 12px 14px; border-radius: 10px; background: var(--ok-soft); font-size: 14px; }
 .sync-box.bad { background: var(--warn-soft); }
 .log-item .ellipsis { display: block; max-width: 100%; }
+
+/* ── 드래그 정렬 카드 ── */
+.note-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.note-head .note-date { flex: 1; min-width: 0; }
+.note-card .note-head .note-date { padding-bottom: 0; border-bottom: 0; }
+.note-card .note-head { padding-bottom: 8px; border-bottom: 1px dashed var(--line); }
+a.note-body { text-decoration: none; color: inherit; }
+.drag-handle {
+  flex: none; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+  font-size: 20px; line-height: 1; padding: 6px 8px; margin: -6px -8px -6px 0; border-radius: 8px; color: var(--ink-3);
+}
+.drag-handle:hover { background: var(--bg); color: var(--ink); }
+.drag-handle:active { cursor: grabbing; }
+.drag-ghost { opacity: .35; }
+.drag-chosen { box-shadow: 0 10px 30px rgba(20, 10, 40, .18); }
+.sortable-fallback { transform: rotate(1.5deg); }
+.note-card.free { border-top-color: var(--accent); }
+.cards.top3 > .note-card:nth-child(n+4) { display: none; }
+body.is-dragging, body.is-dragging * { user-select: none; -webkit-user-select: none; }
