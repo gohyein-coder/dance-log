@@ -334,3 +334,10 @@ a.note-body { text-decoration: none; color: inherit; }
 .note-card.free { border-top-color: var(--accent); }
 .cards.top3 > .note-card:nth-child(n+4) { display: none; }
 body.is-dragging, body.is-dragging * { user-select: none; -webkit-user-select: none; }
+/* 직접 추가한 연습: 한 줄 체크리스트 */
+.note-card.free-row { flex-direction: row; align-items: center; gap: 6px; padding: 10px 8px 10px 14px; border-top: 0; border-left: 4px solid var(--accent); }
+.note-card.free-row .note-body { font-size: 15px; line-height: 1.45; }
+.note-card.free-row .check { align-items: center; min-width: 0; }
+.row-edit { flex: none; color: var(--ink-3); text-decoration: none; font-size: 15px; padding: 4px 6px; border-radius: 8px; }
+.row-edit:hover { background: var(--bg); color: var(--ink); }
+.cards.free-list { grid-template-columns: 1fr; gap: 8px; max-width: 640px; }

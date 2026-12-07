@@ -1111,9 +1111,18 @@ function practiceEntries() {
 const freePractices = () => Object.entries(state.db.practices || {}).filter(([, x]) => !x.deleted)
   .map(([id, x]) => ({ key: 'p:' + id, fid: id, tasks: x.text, done: !!x.done, genre: FREE, name: '', start: x.createdAt, free: true }))
   .sort((a, b) => b.start - a.start); // 새로 추가한 연습이 맨 위
+function freeDrillRow(e) {
+  return `<div class="card note-card free-row ${e.done ? 'done' : ''}" data-okey="${esc(e.key)}">
+    <label class="check grow" style="padding:0">
+      <input type="checkbox" data-act-change="togglePractice" data-key="${esc(e.key)}" ${e.done ? 'checked' : ''}>
+      <div class="note-body grow">${esc(e.tasks)}</div>
+    </label>
+    <a class="row-edit" href="#/drill/${encodeURIComponent(e.fid)}" aria-label="수정">✎</a>${dragHandle}
+  </div>`;
+}
 function practiceCard(e, { sortable = false } = {}) {
-  const head = e.free ? `<div class="note-date"><span class="chip">📌 직접 추가</span></div>`
-    : e.scheduled ? noteDate(e.start, e.end ? `<span class="tm">${fmtTime(e.start)}</span>` : '') : '<div class="note-date"><b>다음 일정 미정</b></div>';
+  if (e.free) return freeDrillRow(e);
+  const head = e.scheduled ? noteDate(e.start, e.end ? `<span class="tm">${fmtTime(e.start)}</span>` : '') : '<div class="note-date"><b>다음 일정 미정</b></div>';
   return `<div class="card note-card ${e.done ? 'done' : ''} ${e.free ? 'free' : ''}" data-okey="${esc(e.key)}" style="${gvar(e.genre)}">
     <div class="note-head">${head}${sortable ? dragHandle : ''}</div>
     <label class="check" style="padding:0">
@@ -1148,7 +1157,7 @@ function viewPractice(q) {
     ${filterBar('practice', all, g, term, '🔍 연습 내용 검색')}
     ${freeSorted.length ? `
       <h2>📌 직접 추가한 연습 <span class="tiny" style="font-weight:600">${freeSorted.length > 3 && !showAll ? `상위 3개 / 전체 ${freeSorted.length}개` : `${freeSorted.length}개`}</span></h2>
-      <div class="cards ${showAll ? '' : 'top3'}" data-sortable="practiceFree">${freeSorted.map((e) => practiceCard(e, { sortable: true })).join('')}</div>
+      <div class="cards free-list ${showAll ? '' : 'top3'}" data-sortable="practiceFree">${freeSorted.map((e) => practiceCard(e, { sortable: true })).join('')}</div>
       ${freeSorted.length > 3 ? `<a class="btn ghost sm" href="${allHref}" style="margin-top:8px">${showAll ? '상위 3개만 보기' : `나머지 ${freeSorted.length - 3}개 더 보기`}</a>` : ''}` : ''}
     <h2>다가오는 수업</h2>
     <div class="cards" data-sortable="practiceUp">${upcoming.map((e) => practiceCard(e, { sortable: true })).join('')}</div>
