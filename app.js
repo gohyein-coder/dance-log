@@ -561,7 +561,17 @@ async function refresh({ quiet = false } = {}) {
 async function registerSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   try {
-    await navigator.serviceWorker.register('sw.js');
+    const hadCtl = !!navigator.serviceWorker.controller;
+    const reg = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
+    // 새 버전이 설치되면 한 번 자동 새로고침 (예전 화면이 남지 않도록)
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadCtl || reloaded) return; reloaded = true;
+      // 작성 중인 폼이 있으면 다른 화면으로 이동할 때 새로고침
+      if (document.querySelector('form[data-form]')) window.addEventListener('hashchange', () => location.reload(), { once: true });
+      else location.reload();
+    });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
     navigator.serviceWorker.addEventListener('message', (e) => {
       if (e.data?.type === 'nav' && e.data.url) location.hash = new URL(e.data.url, location.href).hash || '#/today';
     });
