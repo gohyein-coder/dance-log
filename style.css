@@ -3,7 +3,7 @@
   --card: #ffffff;
   --ink: #1d1b26;
   --ink-2: #5b5869;
-  --ink-3: #8e8a9c;
+  --ink-3: #6b6779;
   --line: #e7e4ee;
   --accent: #6d28d9;
   --accent-ink: #ffffff;
@@ -20,7 +20,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #121118; --card: #1c1a24; --ink: #eeecf4; --ink-2: #b4b0c2; --ink-3: #7f7a90;
+    --bg: #121118; --card: #1c1a24; --ink: #f5f3fa; --ink-2: #d4d0e0; --ink-3: #aaa5bb;
     --line: #2d2a38; --accent: #a78bfa; --accent-ink: #160b2e; --accent-soft: #2a2140;
     --warn: #fbbf24; --warn-soft: #2e2412; --ok: #34d399; --ok-soft: #10261e; --live: #fb7185;
     color-scheme: dark;
@@ -98,7 +98,7 @@ p { margin: 0 0 8px; }
 .chip {
   --gh: 270;
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
-  background: hsl(var(--gh) 85% 94%); color: hsl(var(--gh) 60% 32%); white-space: nowrap;
+  background: hsl(var(--gh) 85% 94%); color: hsl(var(--gh) 65% 25%); white-space: nowrap;
 }
 @media (prefers-color-scheme: dark) { .chip { background: hsl(var(--gh) 40% 22%); color: hsl(var(--gh) 85% 82%); } }
 .status { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
@@ -174,7 +174,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); box-sha
   background: var(--card); font-size: 14px; font-weight: 600; color: var(--ink-2);
 }
 .chips a.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
-.chips a small { opacity: .6; margin-left: 4px; }
+.chips a small { opacity: .9; margin-left: 4px; }
 details.class-group { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 10px; overflow: hidden; }
 details.class-group > summary { list-style: none; cursor: pointer; padding: 14px 16px; }
 details.class-group > summary::-webkit-details-marker { display: none; }
@@ -280,11 +280,11 @@ h2.week .range { font-size: 13px; font-weight: 600; color: var(--ink-3); }
 .session .meta-row { margin-top: 6px; }
 .day-section { --band: #64748b; }
 h2.band { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; border-radius: 10px; color: #fff; background: var(--band); font-size: 16px; margin: 24px 0 10px; }
-h2.band small { font-size: 13px; font-weight: 600; opacity: .85; }
+h2.band small { font-size: 13px; font-weight: 600; opacity: .95; }
 .band-today { --band: var(--accent); }
-.band-tomorrow { --band: #ea580c; }
-.band-dayafter { --band: #0891b2; }
-.band-planned { --band: #64748b; }
+.band-tomorrow { --band: #c2410c; }
+.band-dayafter { --band: #0e7490; }
+.band-planned { --band: #475569; }
 .session[class*="band-"] { border-left-color: var(--band); }
 .empty.slim { padding: 12px; font-size: 14px; }
 
@@ -468,3 +468,32 @@ details.binder-entry.brief > summary::-webkit-details-marker { display: none; }
 .brief-learned { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .deco-text, .deco-text:focus { border: 0 !important; box-shadow: none !important; outline: none !important; background: transparent !important; border-radius: 0; }
 .deco-box:focus-within { border-color: #c9b98f; }
+
+/* ── 다크모드 글자 대비 보정 ── */
+@media (prefers-color-scheme: dark) {
+  .done-note { opacity: 1; }
+  .binder-page { color: var(--ink); }
+  .binder-cover .eyebrow, .binder-head .eyebrow { color: #d9c896 !important; }
+  .binder-stats, .tab-palette > summary { color: #d2c49c; }
+  .brief .more-ico { color: #d2c49c; }
+  .brief-more { background: rgba(255,255,255,.06); }
+  .binder-entry { border-top-color: #4a4458; }
+  .deco-text::placeholder { color: #9d97ae; }
+  .month-select { color: var(--ink); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23ccc'/%3E%3C/svg%3E"); }
+  .binder-tab { filter: saturate(.9) brightness(.92); }
+  .binder-tab.on, .binder-tab.home.on { filter: none; color: var(--ink); }
+  .binder-tab.home { background: #3a3426; color: #e6d6a8; border-color: #4d4532; }
+  .tab-hint { color: var(--ink-3); }
+  ::placeholder { color: #9d97ae; }
+  .nav a .ico { opacity: .85; }
+}
+/* 라이트모드 대비 보정 (기록철 종이 위 회색 글자) */
+@media (prefers-color-scheme: light) {
+  .binder-stats, .tab-palette > summary { color: #74683f; }
+  .binder-cover .eyebrow, .binder-head .eyebrow { color: #7d6a35 !important; }
+}
+@media (prefers-color-scheme: light) {
+  .deco-btn { color: #6e5f35; }
+  .brief .more-ico { color: #8c7c4c; }
+}
+.swatch.custom { text-shadow: 0 0 3px rgba(0,0,0,.5); }
