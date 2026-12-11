@@ -892,14 +892,13 @@ const ymLabel = (k) => `${k.slice(2, 4)}년 ${+k.slice(5)}월`;
 function archiveBrief(e) {
   const log = e.log, kv = (k, v) => (v ? `<dl class="kv"><dt>${k}</dt><dd>${esc(v)}</dd></dl>` : '');
   const place = log.place || e.location;
-  const more = [kv('잘된 점', log.good), kv('어려웠던 점 · 보완할 점', log.hard), kv('💡 비즈니스 아이디어', log.feedback),
+  const more = [place ? `<div class="tiny" style="margin-bottom:10px">📍 ${esc(place)}</div>` : '', lines(log.learned).length > 2 ? kv('수업 내용 전체', log.learned) : '', kv('잘된 점', log.good), kv('어려웠던 점 · 보완할 점', log.hard), kv('💡 비즈니스 아이디어', log.feedback),
     log.attended === false ? '' : `<div class="row small" style="gap:18px"><span>컨디션 <span class="stars">${stars(log.condition)}</span></span><span>만족도 <span class="stars">${stars(log.satisfaction)}</span></span></div>`,
     log.tags?.length ? `<div class="tiny" style="margin-top:6px">${log.tags.map((t) => '#' + esc(t)).join(' ')}</div>` : ''].join('');
   return `<details class="binder-entry brief">
     <summary>
       <div class="entry-head">${whenLine(e, 'sm', { noD: true })}<span class="more-ico" aria-hidden="true">▾</span></div>
-      <div class="row" style="gap:8px;flex-wrap:wrap"><b class="small">${esc(e.name)}</b>${log.attended === false ? '<span class="status upcoming">결석</span>' : ''}${place ? `<span class="tiny">📍 ${esc(place)}</span>` : ''}</div>
-      ${log.learned ? `<div class="brief-learned">${esc(log.learned)}</div>` : ''}
+      <div class="brief-learned">${log.attended === false ? '<span class="status upcoming">결석</span> ' : ''}${esc(lines(log.learned || log.good).slice(0, 2).join('\n') || '—')}</div>
     </summary>
     <div class="brief-more">${more}<a class="tiny" href="#/log/${encodeURIComponent(e.id)}">기록 수정 ›</a></div>
   </details>`;
@@ -927,7 +926,7 @@ function tabVars(key, genre) {
   const c = hexRgb(hex), W = [255, 255, 255], K = [0, 0, 0];
   return `--tc:${hex};--tc-bg:${mixRgb(c, W, 0.72)};--tc-bd:${mixRgb(c, W, 0.4)};--tc-ink:${mixRgb(c, K, 0.55)}`;
 }
-/* 인덱스 = 설정의 장르 단어만. 캘린더에 그 장르 수업이 생기면 자동으로 늘어남 */
+/* 인덱스 = 설정의 장르 단어만. 그 장르의 첫 기록이 생기면 자동으로 생김 */
 const genreWordList = () => String(state.settings.genreWords || '').split(',').map((w) => w.trim()).filter(Boolean);
 function tabGenreOf(x) {
   const words = genreWordList(), byLen = [...words].sort((p, q) => q.length - p.length);
@@ -943,7 +942,6 @@ function tabGenreOf(x) {
 function binderGenres(list) {
   const m = new Map();
   const add = (g) => { const key = 'g:' + g; if (!m.has(key)) m.set(key, { key, name: g, genre: g, items: [] }); return m.get(key); };
-  for (const l of [...state.lessons].sort((x, y) => x.start - y.start)) { const g = tabGenreOf(l); if (g) add(g); }
   const etc = [];
   for (const e of list) { const g = tabGenreOf(e); g ? add(g).items.push(e) : etc.push(e); }
   const out = [...m.values()];
@@ -971,13 +969,8 @@ function viewArchive(q) {
     const cv = state.db.cover || {};
     const todays = all.filter((e) => dayDiff(e.start) === 0).sort((x, y) => x.start - y.start);
     page = `<div class="binder-cover">
-      <div class="deco-box ${cv.image ? 'has-img' : ''}">
-        ${cv.image ? `<img class="deco-img" src="${esc(cv.image)}" alt="">` : ''}
-        <textarea class="deco-text" data-cover-text rows="3" placeholder="여기에 자유롭게 적거나, 아래 버튼으로 사진을 붙여 꾸며보세요">${esc(cv.text || '')}</textarea>
-        <div class="deco-tools">
-          <label class="deco-btn">🖼 ${cv.image ? '사진 바꾸기' : '사진 넣기'}<input type="file" accept="image/*" data-act-change="coverImage" hidden></label>
-          ${cv.image ? '<button type="button" class="deco-btn" data-act="coverImageDel">사진 빼기</button>' : ''}
-        </div>
+      <div class="deco-box">
+        <textarea class="deco-text" data-cover-text rows="2" maxlength="80" placeholder="여기에 한두 줄 자유롭게 적어보세요">${esc(cv.text || '')}</textarea>
       </div>
       <div class="cover-today">${todays.map((e) => archiveRecord(e, { withName: true })).join('')}</div>
     </div>`;
@@ -1478,21 +1471,11 @@ let coverTimer;
 document.addEventListener('input', (e) => {
   const t = e.target;
   if (!t.matches?.('[data-cover-text]')) return;
-  t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px';
+  const ls = t.value.split('\n');
+  if (ls.length > 2) t.value = ls.slice(0, 2).join('\n') + ' ' + ls.slice(2).join(' ');
   clearTimeout(coverTimer);
   coverTimer = setTimeout(() => { state.db.cover = { ...(state.db.cover || {}), text: t.value, updatedAt: Date.now() }; saveDb(); }, 500);
 });
-async function shrinkImage(file, max = 1000) {
-  const url = URL.createObjectURL(file);
-  try {
-    const img = new Image(); img.src = url; await img.decode();
-    const sc = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
-    const c = document.createElement('canvas');
-    c.width = Math.round(img.naturalWidth * sc); c.height = Math.round(img.naturalHeight * sc);
-    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    return c.toDataURL('image/jpeg', 0.8);
-  } finally { URL.revokeObjectURL(url); }
-}
 // 휴대폰: 손잡이(⠿)를 잡은 동안에는 화면이 스크롤되지 않게 (스크롤이 드래그를 취소하지 않도록)
 document.addEventListener('touchstart', (e) => { if (e.target.closest?.('.drag-handle')) e.preventDefault(); }, { passive: false });
 document.addEventListener('touchmove', (e) => { if (state.dragging) e.preventDefault(); }, { passive: false });
@@ -1526,11 +1509,6 @@ function download(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 const actions = {
-  coverImageDel() {
-    if (!confirm('표지 사진을 뺄까요?')) return;
-    state.db.cover = { ...(state.db.cover || {}), image: '', updatedAt: Date.now() };
-    saveDb(); render();
-  },
   tabColor(el) {
     (state.db.tabColors ||= {})[el.dataset.c] = { color: el.dataset.color, updatedAt: Date.now() };
     state.paletteOpen = true; saveDb(); render();
@@ -1623,15 +1601,6 @@ document.addEventListener('change', async (e) => {
       touch(k, { plan });
     }
     el.closest('.note-card')?.classList.toggle('done', el.checked);
-    return;
-  }
-  if (el.dataset.actChange === 'coverImage') {
-    const f = el.files?.[0]; if (!f) return;
-    try {
-      const image = await shrinkImage(f);
-      state.db.cover = { ...(state.db.cover || {}), image, updatedAt: Date.now() };
-      saveDb(); render();
-    } catch { toast('사진을 불러오지 못했어요', 'err'); }
     return;
   }
   if (el.dataset.actChange === 'tabColorPick') {
