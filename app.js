@@ -1160,8 +1160,9 @@ function viewPractice(q) {
   const groups = [];
   for (const e of upcoming) {
     const k = e.scheduled ? startOfDay(e.start) : 'none';
-    if (groups.at(-1)?.k !== k) groups.push({ k, items: [] });
-    groups.at(-1).items.push(e);
+    let last = groups[groups.length - 1];
+    if (!last || last.k !== k) groups.push(last = { k, items: [] });
+    last.items.push(e);
   }
   const groupHead = (gp) => {
     if (gp.k === 'none') return `<h2 class="band band-planned">다음 일정 미정 <small>${gp.items.length}개</small></h2>`;
