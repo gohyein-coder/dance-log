@@ -1130,9 +1130,9 @@ function freeDrillRow(e) {
     <a class="row-edit" href="#/drill/${encodeURIComponent(e.fid)}" aria-label="수정">✎</a>${dragHandle}
   </div>`;
 }
-function practiceCard(e, { sortable = false } = {}) {
+function practiceCard(e, { sortable = false, timeOnly = false } = {}) {
   if (e.free) return freeDrillRow(e);
-  const head = e.scheduled ? noteDate(e.start, e.end ? `<span class="tm">${fmtTime(e.start)}</span>` : '') : '<div class="note-date"><b>다음 일정 미정</b></div>';
+  const head = timeOnly ? (e.scheduled ? `<div class="when-line"><span class="tm">${fmtTime(e.start)}</span></div>` : '<div class="note-date"><b>다음 일정 미정</b></div>') : e.scheduled ? noteDate(e.start, e.end ? `<span class="tm">${fmtTime(e.start)}</span>` : '') : '<div class="note-date"><b>다음 일정 미정</b></div>';
   return `<div class="card note-card ${e.done ? 'done' : ''} ${e.free ? 'free' : ''}" data-okey="${esc(e.key)}" style="${gvar(e.genre)}">
     <div class="note-head">${head}${sortable ? dragHandle : ''}</div>
     <label class="check" style="padding:0">
@@ -1154,14 +1154,28 @@ function viewPractice(q) {
   const freeSorted = [...fr.filter((e) => !e.done), ...fr.filter((e) => e.done)];
   const showAll = q.get('all') === '1';
   const plan = list.filter((e) => !e.free);
-  const upcoming = ordered(plan.filter((e) => !e.scheduled || e.start >= t0).sort((a, b) => (a.done - b.done) || (a.start - b.start)), 'practiceUp');
+  // 다가오는 수업: 날짜순, 같은 날은 시간순 (다 한 건 그날 안에서 뒤로)
+  const upcoming = plan.filter((e) => !e.scheduled || e.start >= t0)
+    .sort((a, b) => (!a.scheduled - !b.scheduled) || (startOfDay(a.start) - startOfDay(b.start)) || (a.done - b.done) || (a.start - b.start));
+  const groups = [];
+  for (const e of upcoming) {
+    const k = e.scheduled ? startOfDay(e.start) : 'none';
+    if (groups.at(-1)?.k !== k) groups.push({ k, items: [] });
+    groups.at(-1).items.push(e);
+  }
+  const groupHead = (gp) => {
+    if (gp.k === 'none') return `<h2 class="band band-planned">다음 일정 미정 <small>${gp.items.length}개</small></h2>`;
+    const n = dayDiff(gp.k), cls = ['band-today', 'band-tomorrow', 'band-dayafter'][n] || 'band-planned';
+    const title = ['오늘', '내일', '모레'][n] || `${fmtShort(gp.k)}`;
+    return `<h2 class="band ${cls}">${title} <small>${n > 2 ? dLabel(gp.k) + ' · ' : n <= 2 ? fmtShort(gp.k) + ' · ' : ''}${gp.items.length}개</small></h2>`;
+  };
   const past = plan.filter((e) => e.scheduled && e.start < t0).sort((a, b) => b.start - a.start);
   const left = upcoming.filter((e) => !e.done).length + free.filter((e) => !e.done).length;
   const allHref = `#/practice?${new URLSearchParams({ ...(g ? { g } : {}), ...(term ? { q: term } : {}), ...(showAll ? {} : { all: '1' }) })}`;
   return `
     <section class="hero row between wrap">
       <div><div class="eyebrow">수업 계획 + 직접 추가</div><h1>🏠 연습할 것</h1>
-        <p class="muted small" style="margin-top:4px">남은 연습 ${left}개 · <b>⠿</b>를 끌어서 우선순위를 바꾸고, 다 한 건 체크하세요.</p></div>
+        <p class="muted small" style="margin-top:4px">남은 연습 ${left}개 · 직접 추가한 연습은 <b>⠿</b>로 순서를 바꾸고, 다 한 건 체크하세요.</p></div>
       <a class="btn primary sm" href="#/drill/new">+ 연습 추가</a>
     </section>
     ${filterBar('practice', all, g, term, '🔍 연습 내용 검색')}
@@ -1170,7 +1184,7 @@ function viewPractice(q) {
       <div class="cards free-list ${showAll ? '' : 'top3'}" data-sortable="practiceFree">${freeSorted.map((e) => practiceCard(e, { sortable: true })).join('')}</div>
       ${freeSorted.length > 3 ? `<a class="btn ghost sm" href="${allHref}" style="margin-top:8px">${showAll ? '상위 3개만 보기' : `나머지 ${freeSorted.length - 3}개 더 보기`}</a>` : ''}` : ''}
     <h2>다가오는 수업</h2>
-    <div class="cards" data-sortable="practiceUp">${upcoming.map((e) => practiceCard(e, { sortable: true })).join('')}</div>
+    ${groups.map((gp) => `${groupHead(gp)}<div class="cards">${gp.items.map((e) => practiceCard(e, { timeOnly: true })).join('')}</div>`).join('')}
     ${upcoming.length ? '' : empty('다가오는 수업에 연습할 것이 없어요. 종료 기록이나 수업 계획에서 <b>수업 전까지 연습할 것</b>을 적어보세요.')}
     ${past.length ? `<details style="margin-top:22px"><summary class="section-title" style="cursor:pointer">지난 연습 ${past.length}개</summary>
       <div class="cards">${past.map((e) => practiceCard(e)).join('')}</div></details>` : ''}`;
