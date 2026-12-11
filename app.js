@@ -889,10 +889,10 @@ function archiveEntries() {
 }
 const ymKey = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 const ymLabel = (k) => `${k.slice(2, 4)}년 ${+k.slice(5)}월`;
-function archiveRecord(e, { withName = false } = {}) {
+function archiveRecord(e, { withName = false, noChip = false } = {}) {
   const log = e.log, kv = (k, v) => (v ? `<dl class="kv"><dt>${k}</dt><dd>${esc(v)}</dd></dl>` : '');
   return `<article class="binder-entry">
-    ${withName ? `<div class="row" style="gap:6px;margin-bottom:6px">${genreChip(e.genre)}<b>${esc(e.name)}</b></div>` : ''}
+    ${withName ? `<div class="row" style="gap:6px;margin-bottom:6px">${noChip ? '' : genreChip(e.genre)}<b>${esc(e.name)}</b></div>` : ''}
     <div class="entry-head">${whenLine(e, 'sm', { noD: true })}<a class="tiny" href="#/log/${encodeURIComponent(e.id)}">수정</a></div>
     ${log.attended === false ? '<p><span class="status upcoming">결석</span></p>' : ''}
     ${log.place ? `<div class="tiny" style="margin:2px 0 8px">📍 ${esc(log.place)}</div>` : ''}
@@ -912,12 +912,12 @@ function tabVars(key, genre) {
   const c = hexRgb(hex), W = [255, 255, 255], K = [0, 0, 0];
   return `--tc:${hex};--tc-bg:${mixRgb(c, W, 0.72)};--tc-bd:${mixRgb(c, W, 0.4)};--tc-ink:${mixRgb(c, K, 0.55)}`;
 }
-/* 인덱스 = 캘린더 수업 + 기록이 있는 수업 (캘린더에 수업이 생기면 자동으로 늘어남) */
-function binderClasses(list) {
+/* 인덱스 = 장르 (설정의 장르 단어로 분류된 장르). 캘린더에 새 장르 수업이 생기면 자동으로 늘어남 */
+function binderGenres(list) {
   const m = new Map();
-  const add = (key, name, genre) => { if (key && !m.has(key)) m.set(key, { key, name, genre, items: [] }); };
-  for (const l of [...state.lessons].sort((x, y) => x.start - y.start)) add(l.classKey, l.name, l.genre);
-  for (const e of list) { add(e.classKey, e.name, e.genre); m.get(e.classKey).items.push(e); }
+  const add = (genre) => { const g = genre || '기타', key = 'g:' + g; if (!m.has(key)) m.set(key, { key, name: g, genre: g, items: [] }); return m.get(key); };
+  for (const l of [...state.lessons].sort((x, y) => x.start - y.start)) add(l.genre);
+  for (const e of list) add(e.genre).items.push(e);
   for (const c of m.values()) c.items.sort((x, y) => y.start - x.start);
   return [...m.values()];
 }
@@ -926,9 +926,9 @@ function viewArchive(q) {
   const term = (q.get('q') || '').trim().toLowerCase();
   const all = archiveEntries();
   const list = term ? all.filter((e) => JSON.stringify([e.name, e.genre, e.log]).toLowerCase().includes(term)) : all;
-  let classes = binderClasses(list);
+  let classes = binderGenres(list);
   if (term) classes = classes.filter((c) => c.items.length);
-  classes = ordered(classes, 'binderTabs');
+  classes = ordered(classes, 'binderGenreTabs');
   const cur = classes.find((c) => c.key === ck);
   const href = (c, m) => `#/archive?${new URLSearchParams({ ...(c ? { c } : {}), ...(m ? { m } : {}), ...(term ? { q: term } : {}) })}`;
   const tabs = classes.map((c) => `<a class="binder-tab ${c.key === ck ? 'on' : ''}" href="${href(c.key)}" data-okey="${esc(c.key)}" style="${tabVars(c.key, c.genre)}">
@@ -958,7 +958,7 @@ function viewArchive(q) {
     const avg = sats.length ? (sats.reduce((x, y) => x + y, 0) / sats.length).toFixed(1) : '–';
     const curHex = state.db.tabColors?.[cur.key]?.color || '';
     page = `<div class="binder-head">
-        <div style="min-width:0">${genreChip(cur.genre)}<h2 class="ellipsis">${esc(cur.name)}</h2></div>
+        <div style="min-width:0"><div class="eyebrow" style="color:#a08a52">장르</div><h2 class="ellipsis">${esc(cur.name)}</h2></div>
         <div class="row" style="gap:6px;flex:none">
           ${months.length ? `<select class="month-select" data-act-change="archiveMonth" data-c="${esc(ck)}" data-q="${esc(term)}">
             ${months.map((k) => `<option value="${k}" ${k === m ? 'selected' : ''}>${ymLabel(k)}</option>`).join('')}
@@ -975,11 +975,11 @@ function viewArchive(q) {
         </div>
       </details>
       ${months.length ? `<div class="tiny binder-stats">${m === 'all' ? '전체 기간' : ymLabel(m)} · 출석 ${att.length}회 · 평균 만족도 ${avg}</div>` : ''}
-      ${items.map((e) => archiveRecord(e)).join('') || empty(months.length ? '이 달에는 기록이 없어요.' : '아직 이 수업의 기록이 없어요. 수업이 끝나면 종료 기록을 써보세요.')}`;
+      ${items.map((e) => archiveRecord(e, { withName: true, noChip: true })).join('') || empty(months.length ? '이 달에는 기록이 없어요.' : '아직 이 장르의 기록이 없어요. 수업이 끝나면 종료 기록을 써보세요.')}`;
   }
   return `
     <section class="hero row between wrap">
-      <div><div class="eyebrow">수업별 기록철</div><h1>기록 보관함</h1></div>
+      <div><div class="eyebrow">장르별 기록철</div><h1>기록 보관함</h1></div>
       <div class="row"><button class="btn sm" data-act="exportCsv">CSV</button><button class="btn sm" data-act="exportJson">백업</button></div>
     </section>
     <form data-form="search" style="margin:14px 0 14px"><input type="search" name="q" value="${esc(term)}" placeholder="🔍 수업 내용, 아이디어, 장소, 키워드 검색" data-c="${esc(ck)}"></form>
@@ -1433,7 +1433,7 @@ function initTabSortable() {
     onStart: () => { state.dragging = true; document.body.classList.add('is-dragging'); },
     onEnd: (ev) => {
       state.dragging = false; document.body.classList.remove('is-dragging');
-      if (ev.oldIndex !== ev.newIndex) { state.tabDragged = Date.now(); saveOrder('binderTabs', [...el.children].map((c) => c.dataset.okey).filter(Boolean)); }
+      if (ev.oldIndex !== ev.newIndex) { state.tabDragged = Date.now(); saveOrder('binderGenreTabs', [...el.children].map((c) => c.dataset.okey).filter(Boolean)); }
     },
   });
 }
