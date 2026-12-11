@@ -889,6 +889,21 @@ function archiveEntries() {
 }
 const ymKey = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 const ymLabel = (k) => `${k.slice(2, 4)}년 ${+k.slice(5)}월`;
+function archiveBrief(e) {
+  const log = e.log, kv = (k, v) => (v ? `<dl class="kv"><dt>${k}</dt><dd>${esc(v)}</dd></dl>` : '');
+  const place = log.place || e.location;
+  const more = [kv('잘된 점', log.good), kv('어려웠던 점 · 보완할 점', log.hard), kv('💡 비즈니스 아이디어', log.feedback),
+    log.attended === false ? '' : `<div class="row small" style="gap:18px"><span>컨디션 <span class="stars">${stars(log.condition)}</span></span><span>만족도 <span class="stars">${stars(log.satisfaction)}</span></span></div>`,
+    log.tags?.length ? `<div class="tiny" style="margin-top:6px">${log.tags.map((t) => '#' + esc(t)).join(' ')}</div>` : ''].join('');
+  return `<details class="binder-entry brief">
+    <summary>
+      <div class="entry-head">${whenLine(e, 'sm', { noD: true })}<span class="more-ico" aria-hidden="true">▾</span></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><b class="small">${esc(e.name)}</b>${log.attended === false ? '<span class="status upcoming">결석</span>' : ''}${place ? `<span class="tiny">📍 ${esc(place)}</span>` : ''}</div>
+      ${log.learned ? `<div class="brief-learned">${esc(log.learned)}</div>` : ''}
+    </summary>
+    <div class="brief-more">${more}<a class="tiny" href="#/log/${encodeURIComponent(e.id)}">기록 수정 ›</a></div>
+  </details>`;
+}
 function archiveRecord(e, { withName = false, noChip = false } = {}) {
   const log = e.log, kv = (k, v) => (v ? `<dl class="kv"><dt>${k}</dt><dd>${esc(v)}</dd></dl>` : '');
   return `<article class="binder-entry">
@@ -912,27 +927,44 @@ function tabVars(key, genre) {
   const c = hexRgb(hex), W = [255, 255, 255], K = [0, 0, 0];
   return `--tc:${hex};--tc-bg:${mixRgb(c, W, 0.72)};--tc-bd:${mixRgb(c, W, 0.4)};--tc-ink:${mixRgb(c, K, 0.55)}`;
 }
-/* 인덱스 = 장르 (설정의 장르 단어로 분류된 장르). 캘린더에 새 장르 수업이 생기면 자동으로 늘어남 */
+/* 인덱스 = 설정의 장르 단어만. 캘린더에 그 장르 수업이 생기면 자동으로 늘어남 */
+const genreWordList = () => String(state.settings.genreWords || '').split(',').map((w) => w.trim()).filter(Boolean);
+function tabGenreOf(x) {
+  const words = genreWordList(), byLen = [...words].sort((p, q) => q.length - p.length);
+  const g = String(x.genre || '').toLowerCase();
+  const exact = words.find((w) => w.toLowerCase() === g);
+  if (exact) return exact;
+  for (const src of [g, String(x.name || '').toLowerCase(), String(x.title || '').toLowerCase()]) {
+    const w = byLen.find((w) => src.includes(w.toLowerCase()));
+    if (w) return w;
+  }
+  return null;
+}
 function binderGenres(list) {
   const m = new Map();
-  const add = (genre) => { const g = genre || '기타', key = 'g:' + g; if (!m.has(key)) m.set(key, { key, name: g, genre: g, items: [] }); return m.get(key); };
-  for (const l of [...state.lessons].sort((x, y) => x.start - y.start)) add(l.genre);
-  for (const e of list) add(e.genre).items.push(e);
-  for (const c of m.values()) c.items.sort((x, y) => y.start - x.start);
-  return [...m.values()];
+  const add = (g) => { const key = 'g:' + g; if (!m.has(key)) m.set(key, { key, name: g, genre: g, items: [] }); return m.get(key); };
+  for (const l of [...state.lessons].sort((x, y) => x.start - y.start)) { const g = tabGenreOf(l); if (g) add(g); }
+  const etc = [];
+  for (const e of list) { const g = tabGenreOf(e); g ? add(g).items.push(e) : etc.push(e); }
+  const out = [...m.values()];
+  for (const c of out) c.items.sort((x, y) => y.start - x.start);
+  // 설정 장르에 해당하지 않는 '기록'은 숨기지 않고 맨 아래 '기타'에 모음 (기록이 있을 때만)
+  if (etc.length) out.etc = { key: 'g:__etc', name: '기타', genre: '기타', items: etc.sort((x, y) => y.start - x.start) };
+  return out;
 }
 function viewArchive(q) {
   const ck = q.get('c') || '';
   const term = (q.get('q') || '').trim().toLowerCase();
   const all = archiveEntries();
   const list = term ? all.filter((e) => JSON.stringify([e.name, e.genre, e.log]).toLowerCase().includes(term)) : all;
-  let classes = binderGenres(list);
-  if (term) classes = classes.filter((c) => c.items.length);
+  const bg = binderGenres(list);
+  let classes = term ? bg.filter((c) => c.items.length) : bg;
   classes = ordered(classes, 'binderGenreTabs');
+  if (bg.etc) classes.push(bg.etc);
   const cur = classes.find((c) => c.key === ck);
   const href = (c, m) => `#/archive?${new URLSearchParams({ ...(c ? { c } : {}), ...(m ? { m } : {}), ...(term ? { q: term } : {}) })}`;
-  const tabs = classes.map((c) => `<a class="binder-tab ${c.key === ck ? 'on' : ''}" href="${href(c.key)}" data-okey="${esc(c.key)}" style="${tabVars(c.key, c.genre)}">
-      <span class="t-name">${esc(c.name)}</span><span class="t-n">${c.items.length}</span></a>`).join('');
+  const tabs = classes.map((c) => `<a class="binder-tab ${c.key === ck ? 'on' : ''}" href="${href(c.key)}" ${c.key === 'g:__etc' ? '' : `data-okey="${esc(c.key)}"`} style="${tabVars(c.key, c.genre)}">
+      <span class="t-name">${esc(c.name)}</span></a>`).join('');
   let page;
   if (!cur) {
     // 표지: 위 = 꾸밈 칸(글·이미지), 아래 = 오늘 쓴 기록 (없으면 빈 페이지)
@@ -975,7 +1007,7 @@ function viewArchive(q) {
         </div>
       </details>
       ${months.length ? `<div class="tiny binder-stats">${m === 'all' ? '전체 기간' : ymLabel(m)} · 출석 ${att.length}회 · 평균 만족도 ${avg}</div>` : ''}
-      ${items.map((e) => archiveRecord(e, { withName: true, noChip: true })).join('') || empty(months.length ? '이 달에는 기록이 없어요.' : '아직 이 장르의 기록이 없어요. 수업이 끝나면 종료 기록을 써보세요.')}`;
+      ${items.map(archiveBrief).join('') || empty(months.length ? '이 달에는 기록이 없어요.' : '아직 이 장르의 기록이 없어요. 수업이 끝나면 종료 기록을 써보세요.')}`;
   }
   return `
     <section class="hero row between wrap">

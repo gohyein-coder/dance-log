@@ -448,3 +448,16 @@ body.is-dragging, body.is-dragging * { user-select: none; -webkit-user-select: n
   .cover-today { border-top-color: #3a3546; }
   .binder-tab.home.on { background: #24212b; color: var(--ink-2); }
 }
+
+/* 장르 탭: 요약(일시·장소·수업 내용) → 눌러서 상세 */
+details.binder-entry.brief > summary { list-style: none; cursor: pointer; }
+details.binder-entry.brief > summary::-webkit-details-marker { display: none; }
+.brief .more-ico { color: #b5a77f; font-size: 13px; transition: transform .15s; }
+.brief[open] .more-ico { transform: rotate(180deg); }
+.brief-learned { margin-top: 6px; white-space: pre-wrap; font-size: 14.5px; line-height: 1.6; }
+.brief-more { margin-top: 12px; padding: 12px 12px 10px; background: rgba(233,224,200,.35); border-radius: 10px; }
+.brief-more > a { display: inline-block; margin-top: 8px; }
+.binder-tab { min-height: 46px; }
+.brief .more-ico { font-size: 16px; padding: 0 2px; }
+.brief-more .kv:first-child { margin-top: 0; }
+@media (max-width: 600px) { .binder-tab { min-height: 44px; } }
