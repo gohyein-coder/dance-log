@@ -739,10 +739,14 @@ function viewToday() {
   const planned = state.lessons.filter((l) => dayDiff(l.start) > 2);
   const pastPending = pendingSessions().filter((l) => dayDiff(l.start) < 0);
   const section = (band, title, list, emptyMsg, limit) => {
-    const shown = limit ? list.slice(0, limit) : list;
+    // 오늘 수업 중 기록을 마친 건 카드 대신 옅은 멘트만
+    const doneToday = band === 'today' ? list.filter((x) => statusOf(x) === 'done') : [];
+    const rest = band === 'today' ? list.filter((x) => statusOf(x) !== 'done') : list;
+    const shown = limit ? rest.slice(0, limit) : rest;
     return `<section class="day-section">
       <h2 class="band band-${band}"><span>${title}</span><small>${list.length ? list.length + '개' : ''}</small></h2>
-      ${shown.length ? `<div class="session-grid">${shown.map((x) => sessionCard(x, { band })).join('')}</div>` : `<div class="empty slim">${emptyMsg}</div>`}
+      ${shown.length ? `<div class="session-grid">${shown.map((x) => sessionCard(x, { band })).join('')}</div>` : doneToday.length ? '' : `<div class="empty slim">${emptyMsg}</div>`}
+      ${doneToday.length ? `<p class="done-note">${rest.length ? doneToday.map((x) => esc(x.name)).join(', ') + ' · ' : ''}금일 기록을 마쳤습니다</p>` : ''}
       ${limit && list.length > limit ? `<a class="btn ghost sm" href="#/plan">계획된 일정 ${list.length - limit}개 더 보기 →</a>` : ''}
     </section>`;
   };
@@ -875,51 +879,69 @@ function archiveEntries() {
     .filter(([, r]) => r.log && r.meta)
     .map(([id, r]) => ({ id, ...r.meta, log: r.log, plan: r.plan }));
 }
+const ymKey = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
+const ymLabel = (k) => `${k.slice(2, 4)}년 ${+k.slice(5)}월`;
+function archiveRecord(e) {
+  const log = e.log, kv = (k, v) => (v ? `<dl class="kv"><dt>${k}</dt><dd>${esc(v)}</dd></dl>` : '');
+  return `<article class="binder-entry">
+    <div class="entry-head">${whenLine(e, 'sm', { noD: true })}<a class="tiny" href="#/log/${encodeURIComponent(e.id)}">수정</a></div>
+    ${log.attended === false ? '<p><span class="status upcoming">결석</span></p>' : ''}
+    ${log.place ? `<div class="tiny" style="margin:2px 0 8px">📍 ${esc(log.place)}</div>` : ''}
+    ${kv('수업 내용', log.learned)}${kv('잘된 점', log.good)}${kv('어려웠던 점 · 보완할 점', log.hard)}${kv('💡 비즈니스 아이디어', log.feedback)}
+    ${log.attended === false ? '' : `<div class="row small" style="gap:18px">
+      <span>컨디션 <span class="stars">${stars(log.condition)}</span></span><span>만족도 <span class="stars">${stars(log.satisfaction)}</span></span></div>`}
+    ${log.tags?.length ? `<div class="tiny" style="margin-top:6px">${log.tags.map((t) => '#' + esc(t)).join(' ')}</div>` : ''}
+  </article>`;
+}
 function viewArchive(q) {
-  const g = q.get('g') || '';
+  const ck = q.get('c') || '';
   const term = (q.get('q') || '').trim().toLowerCase();
   const all = archiveEntries();
-  const counts = {};
-  for (const e of all) counts[e.genre] = (counts[e.genre] || 0) + 1;
-  let list = g ? all.filter((e) => e.genre === g) : all;
-  if (term) list = list.filter((e) => JSON.stringify([e.name, e.genre, e.log]).toLowerCase().includes(term));
+  const list = term ? all.filter((e) => JSON.stringify([e.name, e.genre, e.log]).toLowerCase().includes(term)) : all;
   const classes = new Map();
   for (const e of list) {
-    if (!classes.has(e.classKey)) classes.set(e.classKey, { name: e.name, genre: e.genre, items: [] });
+    if (!classes.has(e.classKey)) classes.set(e.classKey, { key: e.classKey, name: e.name, genre: e.genre, items: [] });
     classes.get(e.classKey).items.push(e);
   }
   const groups = [...classes.values()].map((c) => (c.items.sort((a, b) => b.start - a.start), c)).sort((a, b) => b.items[0].start - a.items[0].start);
-  const chipHref = (x) => `#/archive?${new URLSearchParams({ ...(x ? { g: x } : {}), ...(term ? { q: term } : {}) })}`;
+  const cur = classes.get(ck);
+  const href = (c, m) => `#/archive?${new URLSearchParams({ ...(c ? { c } : {}), ...(m ? { m } : {}), ...(term ? { q: term } : {}) })}`;
+  const tabs = groups.map((c) => `<a class="binder-tab ${c.key === ck ? 'on' : ''}" href="${href(c.key)}" style="${gvar(c.genre)}">
+      <span class="t-name">${esc(c.name)}</span><span class="t-n">${c.items.length}</span></a>`).join('');
+  let page;
+  if (!cur) {
+    page = `<div class="binder-cover">
+      <div class="eyebrow">DANCE LOG FILE</div><h2>📒 수업 기록철</h2>
+      <p class="muted small">총 ${list.length}회 기록 · 수업 ${groups.length}개<br>오른쪽 인덱스를 누르면 그 수업의 기록이 펼쳐져요.</p>
+      <ol class="toc">${groups.map((c) => `<li><a href="${href(c.key)}">${genreChip(c.genre)}<b class="ellipsis">${esc(c.name)}</b><span class="dots"></span><span class="tiny nowrap">${c.items.length}회<span class="toc-date"> · ${fmtShort(c.items[0].start)}</span></span></a></li>`).join('')}</ol>
+    </div>`;
+  } else {
+    const months = [...new Set(cur.items.map((e) => ymKey(e.start)))];
+    const m = q.get('m') || months[0];
+    const items = m === 'all' ? cur.items : cur.items.filter((e) => ymKey(e.start) === m);
+    const att = items.filter((e) => e.log.attended !== false);
+    const sats = att.map((e) => e.log.satisfaction).filter(Boolean);
+    const avg = sats.length ? (sats.reduce((x, y) => x + y, 0) / sats.length).toFixed(1) : '–';
+    page = `<div class="binder-head">
+        <div style="min-width:0">${genreChip(cur.genre)}<h2 class="ellipsis">${esc(cur.name)}</h2></div>
+        <select class="month-select" data-act-change="archiveMonth" data-c="${esc(ck)}" data-q="${esc(term)}">
+          ${months.map((k) => `<option value="${k}" ${k === m ? 'selected' : ''}>${ymLabel(k)}</option>`).join('')}
+          <option value="all" ${m === 'all' ? 'selected' : ''}>전체 기간</option>
+        </select>
+      </div>
+      <div class="tiny binder-stats">${m === 'all' ? '전체 기간' : ymLabel(m)} · 출석 ${att.length}회 · 평균 만족도 ${avg}</div>
+      ${items.map(archiveRecord).join('') || empty('이 달에는 기록이 없어요.')}`;
+  }
   return `
     <section class="hero row between wrap">
-      <div><div class="eyebrow">장르별 · 수업별</div><h1>기록 보관함</h1></div>
+      <div><div class="eyebrow">수업별 기록철</div><h1>기록 보관함</h1></div>
       <div class="row"><button class="btn sm" data-act="exportCsv">CSV</button><button class="btn sm" data-act="exportJson">백업</button></div>
     </section>
-    <form data-form="search" style="margin:14px 0 10px"><input type="search" name="q" value="${esc(term)}" placeholder="🔍 수업 내용, 아이디어, 장소, 키워드 검색" data-g="${esc(g)}"></form>
-    <nav class="chips">
-      <a href="${chipHref('')}" class="${g ? '' : 'on'}">전체<small>${all.length}</small></a>
-      ${Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([x, n]) => `<a href="${chipHref(x)}" class="${g === x ? 'on' : ''}">${esc(x)}<small>${n}</small></a>`).join('')}
-    </nav>
-    ${groups.map((c) => {
-      const att = c.items.filter((e) => e.log.attended !== false);
-      const sats = att.map((e) => e.log.satisfaction).filter(Boolean);
-      const avg = sats.length ? (sats.reduce((a, b) => a + b, 0) / sats.length).toFixed(1) : '–';
-      return `<details class="class-group" ${groups.length <= 3 ? 'open' : ''}>
-        <summary class="row between">
-          <div class="grow"><div class="row" style="gap:6px">${genreChip(c.genre)}<b class="ellipsis">${esc(c.name)}</b></div>
-            <div class="tiny" style="margin-top:4px">출석 ${att.length}회 · 평균 만족도 ${avg} · 최근 <b>${fmtShort(c.items[0].start)}</b></div></div>
-          <span class="muted">▾</span>
-        </summary>
-        ${c.items.map((e) => `<a class="log-item" href="#/session/${encodeURIComponent(e.id)}">
-          <div class="grow" style="min-width:0">
-            <div class="row between">${whenLine(e, 'sm', { noD: true })}
-              <span class="small">${e.log.attended === false ? '<span class="status upcoming">결석</span>' : `<span class="stars">${stars(e.log.satisfaction)}</span>`}</span></div>
-            <div class="small ellipsis">${esc(lines(e.log.learned || e.log.good)[0] || '—')}</div>
-            ${e.log.tags?.length ? `<div class="tiny">${e.log.tags.map((t) => '#' + esc(t)).join(' ')}</div>` : ''}
-          </div>
-        </a>`).join('')}
-      </details>`;
-    }).join('') || empty(term ? '검색 결과가 없어요.' : '아직 작성한 기록이 없어요.')}`;
+    <form data-form="search" style="margin:14px 0 14px"><input type="search" name="q" value="${esc(term)}" placeholder="🔍 수업 내용, 아이디어, 장소, 키워드 검색" data-c="${esc(ck)}"></form>
+    ${groups.length ? `<div class="binder">
+      <div class="binder-page ${cur ? '' : 'cover'}" style="${cur ? gvar(cur.genre) : ''}">${page}</div>
+      <nav class="binder-tabs">${ck ? `<a class="binder-tab home" href="${href('')}"><span class="t-name">목차</span></a>` : ''}${tabs}</nav>
+    </div>` : empty(term ? '검색 결과가 없어요.' : '아직 작성한 기록이 없어요.')}`;
 }
 
 function viewSession(id) {
@@ -1475,6 +1497,12 @@ document.addEventListener('change', async (e) => {
     el.closest('.note-card')?.classList.toggle('done', el.checked);
     return;
   }
+  if (el.dataset.actChange === 'archiveMonth') {
+    const p = new URLSearchParams({ c: el.dataset.c, m: el.value });
+    if (el.dataset.q) p.set('q', el.dataset.q);
+    location.hash = '#/archive?' + p;
+    return;
+  }
   if (el.dataset.actChange === 'importJson') {
     try {
       const data = JSON.parse(await el.files[0].text());
@@ -1622,6 +1650,7 @@ const forms = {
     const inp = f.querySelector('input');
     const p = new URLSearchParams();
     if (inp.dataset.g) p.set('g', inp.dataset.g);
+    if (inp.dataset.c) p.set('c', inp.dataset.c);
     if (inp.value.trim()) p.set('q', inp.value.trim());
     location.hash = '#/archive?' + p;
   },
