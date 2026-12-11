@@ -244,6 +244,14 @@ function mergeDb(a, b) {
   for (const [id, r] of Object.entries(b.records || {})) {
     if (!out.records[id] || (r.updatedAt || 0) > (out.records[id].updatedAt || 0)) out.records[id] = r;
   }
+  // 기록철 표지(꾸밈) · 인덱스 색
+  const ca = a.cover, cb = b.cover;
+  out.cover = !ca ? cb : !cb ? ca : (cb.updatedAt || 0) > (ca.updatedAt || 0) ? cb : ca;
+  if (!out.cover) delete out.cover;
+  out.tabColors = { ...(a.tabColors || {}) };
+  for (const [k, c] of Object.entries(b.tabColors || {})) {
+    if (!out.tabColors[k] || (c.updatedAt || 0) > (out.tabColors[k].updatedAt || 0)) out.tabColors[k] = c;
+  }
   const sa = a.settings, sb = b.settings;
   out.settings = !sa ? sb : !sb ? sa : (sb.updatedAt || 0) > (sa.updatedAt || 0) ? sb : sa;
   if (!out.settings) delete out.settings;
@@ -881,9 +889,10 @@ function archiveEntries() {
 }
 const ymKey = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 const ymLabel = (k) => `${k.slice(2, 4)}년 ${+k.slice(5)}월`;
-function archiveRecord(e) {
+function archiveRecord(e, { withName = false } = {}) {
   const log = e.log, kv = (k, v) => (v ? `<dl class="kv"><dt>${k}</dt><dd>${esc(v)}</dd></dl>` : '');
   return `<article class="binder-entry">
+    ${withName ? `<div class="row" style="gap:6px;margin-bottom:6px">${genreChip(e.genre)}<b>${esc(e.name)}</b></div>` : ''}
     <div class="entry-head">${whenLine(e, 'sm', { noD: true })}<a class="tiny" href="#/log/${encodeURIComponent(e.id)}">수정</a></div>
     ${log.attended === false ? '<p><span class="status upcoming">결석</span></p>' : ''}
     ${log.place ? `<div class="tiny" style="margin:2px 0 8px">📍 ${esc(log.place)}</div>` : ''}
@@ -893,44 +902,80 @@ function archiveRecord(e) {
     ${log.tags?.length ? `<div class="tiny" style="margin-top:6px">${log.tags.map((t) => '#' + esc(t)).join(' ')}</div>` : ''}
   </article>`;
 }
+/* 인덱스 색: 기본은 장르 색, 사용자가 고르면 그 색 */
+const TAB_COLORS = ['#f87171', '#fb923c', '#facc15', '#a3e635', '#34d399', '#22d3ee', '#60a5fa', '#a78bfa', '#f472b6', '#94a3b8'];
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const mixRgb = (a, b, t) => `rgb(${a.map((x, i) => Math.round(x + (b[i] - x) * t)).join(',')})`;
+function tabVars(key, genre) {
+  const hex = state.db.tabColors?.[key]?.color;
+  if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) return gvar(genre);
+  const c = hexRgb(hex), W = [255, 255, 255], K = [0, 0, 0];
+  return `--tc:${hex};--tc-bg:${mixRgb(c, W, 0.72)};--tc-bd:${mixRgb(c, W, 0.4)};--tc-ink:${mixRgb(c, K, 0.55)}`;
+}
+/* 인덱스 = 캘린더 수업 + 기록이 있는 수업 (캘린더에 수업이 생기면 자동으로 늘어남) */
+function binderClasses(list) {
+  const m = new Map();
+  const add = (key, name, genre) => { if (key && !m.has(key)) m.set(key, { key, name, genre, items: [] }); };
+  for (const l of [...state.lessons].sort((x, y) => x.start - y.start)) add(l.classKey, l.name, l.genre);
+  for (const e of list) { add(e.classKey, e.name, e.genre); m.get(e.classKey).items.push(e); }
+  for (const c of m.values()) c.items.sort((x, y) => y.start - x.start);
+  return [...m.values()];
+}
 function viewArchive(q) {
   const ck = q.get('c') || '';
   const term = (q.get('q') || '').trim().toLowerCase();
   const all = archiveEntries();
   const list = term ? all.filter((e) => JSON.stringify([e.name, e.genre, e.log]).toLowerCase().includes(term)) : all;
-  const classes = new Map();
-  for (const e of list) {
-    if (!classes.has(e.classKey)) classes.set(e.classKey, { key: e.classKey, name: e.name, genre: e.genre, items: [] });
-    classes.get(e.classKey).items.push(e);
-  }
-  const groups = [...classes.values()].map((c) => (c.items.sort((a, b) => b.start - a.start), c)).sort((a, b) => b.items[0].start - a.items[0].start);
-  const cur = classes.get(ck);
+  let classes = binderClasses(list);
+  if (term) classes = classes.filter((c) => c.items.length);
+  classes = ordered(classes, 'binderTabs');
+  const cur = classes.find((c) => c.key === ck);
   const href = (c, m) => `#/archive?${new URLSearchParams({ ...(c ? { c } : {}), ...(m ? { m } : {}), ...(term ? { q: term } : {}) })}`;
-  const tabs = groups.map((c) => `<a class="binder-tab ${c.key === ck ? 'on' : ''}" href="${href(c.key)}" style="${gvar(c.genre)}">
+  const tabs = classes.map((c) => `<a class="binder-tab ${c.key === ck ? 'on' : ''}" href="${href(c.key)}" data-okey="${esc(c.key)}" style="${tabVars(c.key, c.genre)}">
       <span class="t-name">${esc(c.name)}</span><span class="t-n">${c.items.length}</span></a>`).join('');
   let page;
   if (!cur) {
+    // 표지: 위 = 꾸밈 칸(글·이미지), 아래 = 오늘 쓴 기록 (없으면 빈 페이지)
+    const cv = state.db.cover || {};
+    const todays = all.filter((e) => dayDiff(e.start) === 0).sort((x, y) => x.start - y.start);
     page = `<div class="binder-cover">
-      <div class="eyebrow">DANCE LOG FILE</div><h2>📒 수업 기록철</h2>
-      <p class="muted small">총 ${list.length}회 기록 · 수업 ${groups.length}개<br>오른쪽 인덱스를 누르면 그 수업의 기록이 펼쳐져요.</p>
-      <ol class="toc">${groups.map((c) => `<li><a href="${href(c.key)}">${genreChip(c.genre)}<b class="ellipsis">${esc(c.name)}</b><span class="dots"></span><span class="tiny nowrap">${c.items.length}회<span class="toc-date"> · ${fmtShort(c.items[0].start)}</span></span></a></li>`).join('')}</ol>
+      <div class="deco-box ${cv.image ? 'has-img' : ''}">
+        ${cv.image ? `<img class="deco-img" src="${esc(cv.image)}" alt="">` : ''}
+        <textarea class="deco-text" data-cover-text rows="3" placeholder="여기에 자유롭게 적거나, 아래 버튼으로 사진을 붙여 꾸며보세요">${esc(cv.text || '')}</textarea>
+        <div class="deco-tools">
+          <label class="deco-btn">🖼 ${cv.image ? '사진 바꾸기' : '사진 넣기'}<input type="file" accept="image/*" data-act-change="coverImage" hidden></label>
+          ${cv.image ? '<button type="button" class="deco-btn" data-act="coverImageDel">사진 빼기</button>' : ''}
+        </div>
+      </div>
+      <div class="cover-today">${todays.map((e) => archiveRecord(e, { withName: true })).join('')}</div>
     </div>`;
   } else {
     const months = [...new Set(cur.items.map((e) => ymKey(e.start)))];
-    const m = q.get('m') || months[0];
+    const m = q.get('m') || months[0] || 'all';
     const items = m === 'all' ? cur.items : cur.items.filter((e) => ymKey(e.start) === m);
     const att = items.filter((e) => e.log.attended !== false);
     const sats = att.map((e) => e.log.satisfaction).filter(Boolean);
     const avg = sats.length ? (sats.reduce((x, y) => x + y, 0) / sats.length).toFixed(1) : '–';
+    const curHex = state.db.tabColors?.[cur.key]?.color || '';
     page = `<div class="binder-head">
         <div style="min-width:0">${genreChip(cur.genre)}<h2 class="ellipsis">${esc(cur.name)}</h2></div>
-        <select class="month-select" data-act-change="archiveMonth" data-c="${esc(ck)}" data-q="${esc(term)}">
-          ${months.map((k) => `<option value="${k}" ${k === m ? 'selected' : ''}>${ymLabel(k)}</option>`).join('')}
-          <option value="all" ${m === 'all' ? 'selected' : ''}>전체 기간</option>
-        </select>
+        <div class="row" style="gap:6px;flex:none">
+          ${months.length ? `<select class="month-select" data-act-change="archiveMonth" data-c="${esc(ck)}" data-q="${esc(term)}">
+            ${months.map((k) => `<option value="${k}" ${k === m ? 'selected' : ''}>${ymLabel(k)}</option>`).join('')}
+            <option value="all" ${m === 'all' ? 'selected' : ''}>전체 기간</option>
+          </select>` : ''}
+        </div>
       </div>
-      <div class="tiny binder-stats">${m === 'all' ? '전체 기간' : ymLabel(m)} · 출석 ${att.length}회 · 평균 만족도 ${avg}</div>
-      ${items.map(archiveRecord).join('') || empty('이 달에는 기록이 없어요.')}`;
+      <details class="tab-palette" ${state.paletteOpen ? 'open' : ''}>
+        <summary>🎨 인덱스 색 바꾸기</summary>
+        <div class="swatches">
+          ${TAB_COLORS.map((h) => `<button type="button" class="swatch ${h === curHex ? 'on' : ''}" style="background:${h}" data-act="tabColor" data-c="${esc(cur.key)}" data-color="${h}" aria-label="${h}"></button>`).join('')}
+          <label class="swatch custom" title="직접 고르기"><input type="color" value="${curHex || '#a78bfa'}" data-act-change="tabColorPick" data-c="${esc(cur.key)}">＋</label>
+          <button type="button" class="deco-btn" data-act="tabColor" data-c="${esc(cur.key)}" data-color="">기본색</button>
+        </div>
+      </details>
+      ${months.length ? `<div class="tiny binder-stats">${m === 'all' ? '전체 기간' : ymLabel(m)} · 출석 ${att.length}회 · 평균 만족도 ${avg}</div>` : ''}
+      ${items.map((e) => archiveRecord(e)).join('') || empty(months.length ? '이 달에는 기록이 없어요.' : '아직 이 수업의 기록이 없어요. 수업이 끝나면 종료 기록을 써보세요.')}`;
   }
   return `
     <section class="hero row between wrap">
@@ -938,10 +983,14 @@ function viewArchive(q) {
       <div class="row"><button class="btn sm" data-act="exportCsv">CSV</button><button class="btn sm" data-act="exportJson">백업</button></div>
     </section>
     <form data-form="search" style="margin:14px 0 14px"><input type="search" name="q" value="${esc(term)}" placeholder="🔍 수업 내용, 아이디어, 장소, 키워드 검색" data-c="${esc(ck)}"></form>
-    ${groups.length ? `<div class="binder">
-      <div class="binder-page ${cur ? '' : 'cover'}" style="${cur ? gvar(cur.genre) : ''}">${page}</div>
-      <nav class="binder-tabs">${ck ? `<a class="binder-tab home" href="${href('')}"><span class="t-name">목차</span></a>` : ''}${tabs}</nav>
-    </div>` : empty(term ? '검색 결과가 없어요.' : '아직 작성한 기록이 없어요.')}`;
+    <div class="binder">
+      <div class="binder-page ${cur ? '' : 'cover'}" style="${cur ? tabVars(cur.key, cur.genre) : ''}">${page}</div>
+      <nav class="binder-tabs">
+        <a class="binder-tab home ${cur ? '' : 'on'}" href="${href('')}"><span class="t-name">표지</span></a>
+        <div class="tab-list" data-sortable-tabs>${tabs}</div>
+        ${classes.length > 1 ? '<p class="tab-hint">탭을 길게 눌러 위아래로 옮겨요</p>' : ''}
+      </nav>
+    </div>`;
 }
 
 function viewSession(id) {
@@ -1323,7 +1372,7 @@ function render({ soft = false } = {}) {
   const { parts, q } = route();
   const key = location.hash;
   // 백그라운드 새로고침 때 작성 중인 폼을 지우지 않도록
-  if (soft && key === lastRouteKey && ((isEditor(parts) && document.querySelector('#app form')) || state.dragging)) { updateBadge(); return; }
+  if (soft && key === lastRouteKey && ((isEditor(parts) && document.querySelector('#app form')) || state.dragging || document.activeElement?.matches?.('[data-cover-text]'))) { updateBadge(); return; }
   lastRouteKey = key;
   const app = $('#app');
   const top = parts[0] || 'today';
@@ -1355,7 +1404,7 @@ function render({ soft = false } = {}) {
   }[top] || viewToday;
   const y = soft ? window.scrollY : 0;
   app.innerHTML = v();
-  initSortables();
+  initSortables(); initTabSortable();
   window.scrollTo(0, y);
   updateBadge();
 }
@@ -1373,6 +1422,44 @@ function initSortables() {
       },
     });
   });
+}
+// 기록철 인덱스 탭: 길게 눌러(마우스는 바로) 위아래로 이동
+function initTabSortable() {
+  const el = document.querySelector('#app [data-sortable-tabs]');
+  if (!el || !window.Sortable) return;
+  Sortable.create(el, {
+    animation: 160, ghostClass: 'drag-ghost', chosenClass: 'drag-chosen', forceFallback: true, fallbackOnBody: true,
+    delay: 250, delayOnTouchOnly: true, touchStartThreshold: 6, direction: 'vertical',
+    onStart: () => { state.dragging = true; document.body.classList.add('is-dragging'); },
+    onEnd: (ev) => {
+      state.dragging = false; document.body.classList.remove('is-dragging');
+      if (ev.oldIndex !== ev.newIndex) { state.tabDragged = Date.now(); saveOrder('binderTabs', [...el.children].map((c) => c.dataset.okey).filter(Boolean)); }
+    },
+  });
+}
+// 끌어서 옮긴 직후 생기는 클릭은 무시 (탭이 열리지 않게)
+document.addEventListener('click', (e) => {
+  if (state.tabDragged && Date.now() - state.tabDragged < 400 && e.target.closest?.('.binder-tab')) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+// 표지 꾸밈 글: 입력하는 대로 저장
+let coverTimer;
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (!t.matches?.('[data-cover-text]')) return;
+  t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px';
+  clearTimeout(coverTimer);
+  coverTimer = setTimeout(() => { state.db.cover = { ...(state.db.cover || {}), text: t.value, updatedAt: Date.now() }; saveDb(); }, 500);
+});
+async function shrinkImage(file, max = 1000) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    const sc = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * sc); c.height = Math.round(img.naturalHeight * sc);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.8);
+  } finally { URL.revokeObjectURL(url); }
 }
 // 휴대폰: 손잡이(⠿)를 잡은 동안에는 화면이 스크롤되지 않게 (스크롤이 드래그를 취소하지 않도록)
 document.addEventListener('touchstart', (e) => { if (e.target.closest?.('.drag-handle')) e.preventDefault(); }, { passive: false });
@@ -1407,6 +1494,15 @@ function download(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 const actions = {
+  coverImageDel() {
+    if (!confirm('표지 사진을 뺄까요?')) return;
+    state.db.cover = { ...(state.db.cover || {}), image: '', updatedAt: Date.now() };
+    saveDb(); render();
+  },
+  tabColor(el) {
+    (state.db.tabColors ||= {})[el.dataset.c] = { color: el.dataset.color, updatedAt: Date.now() };
+    state.paletteOpen = true; saveDb(); render();
+  },
   connect: connectGoogle,
   reconnect: async () => { try { await requestToken(''); state.error = null; await syncDrive(); await refresh(); } catch (e) { toast(e.message, 'err'); } },
   demo: () => { state.mode = 'demo'; LS.set('mode', 'demo'); LS.set('wasDemo', true); location.hash = '#/today'; refresh(); },
@@ -1495,6 +1591,20 @@ document.addEventListener('change', async (e) => {
       touch(k, { plan });
     }
     el.closest('.note-card')?.classList.toggle('done', el.checked);
+    return;
+  }
+  if (el.dataset.actChange === 'coverImage') {
+    const f = el.files?.[0]; if (!f) return;
+    try {
+      const image = await shrinkImage(f);
+      state.db.cover = { ...(state.db.cover || {}), image, updatedAt: Date.now() };
+      saveDb(); render();
+    } catch { toast('사진을 불러오지 못했어요', 'err'); }
+    return;
+  }
+  if (el.dataset.actChange === 'tabColorPick') {
+    (state.db.tabColors ||= {})[el.dataset.c] = { color: el.value, updatedAt: Date.now() };
+    state.paletteOpen = true; saveDb(); render();
     return;
   }
   if (el.dataset.actChange === 'archiveMonth') {
