@@ -41,6 +41,15 @@ const relDay = (t) => {
 };
 const hue = (g) => { let h = 7; for (const c of String(g || '?')) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
 const gvar = (g) => `--gh:${hue(g)}`;
+// 포스트잇 파스텔 (노랑 먼저) — 보관함 인덱스 순서대로, 그 밖은 이름으로 고정 배정
+const POSTIT = ['#fff1a6', '#ffd9e3', '#d4f3dc', '#d6e9fb', '#e6defa', '#ffe0c4'];
+function postit(x) {
+  const g = x && x.genre !== '직접 작성' ? (typeof tabGenreOf === 'function' ? tabGenreOf(x) : '') || x.genre || '' : '';
+  if (!g) return `--pi:${POSTIT[0]}`;
+  const ord = (state.db.order?.binderGenreTabs?.keys || []).map((k) => String(k).replace(/^g:/, ''));
+  const i = ord.indexOf(g);
+  return `--pi:${POSTIT[(i >= 0 ? i : hue(g)) % POSTIT.length]}`;
+}
 const stars = (n) => (n ? '★'.repeat(n) + '☆'.repeat(5 - n) : '–');
 const appUrl = (hash = '') => (CFG.APP_URL || location.origin + location.pathname) + hash;
 
@@ -59,7 +68,7 @@ const state = {
   settings: { ...DEFAULT_SETTINGS, ...LS.get('settings', {}) },
   token: LS.get('token', null),
   db: { contacts: {}, orgNotes: {}, ideas: {}, practices: {}, order: {}, ...LS.get('db', { version: 1, records: {}, classPlans: {} }) },
-  lessons: [], lessonMap: new Map(), reminders: [], calendars: [],
+  lessons: [], lessonMap: new Map(), reminders: [], calendars: LS.get('calendars', []),
   driveGranted: LS.get('driveGranted', true), account: null, driveSyncedAt: 0, driveError: null,
   loading: false, lastSync: 0, error: null, driveId: null, driveOk: null,
 };
@@ -106,7 +115,9 @@ if (state.settings.detect) { // 예전 전역 설정 → 캘린더별 설정
 }
 const calName = (id) => {
   const c = state.calendars.find((x) => (x.primary ? 'primary' : x.id) === id || x.id === id);
-  return c ? (c.primary ? '내 캘린더' : c.summary) : (id === 'primary' ? '내 캘린더' : id);
+  if (c) return c.primary ? '내 캘린더' : (c.summaryOverride || c.summary || '');
+  if (id === 'primary') return '내 캘린더';
+  return /@group\.calendar\.google\.com$|@import\.calendar/.test(id) ? '' : String(id).split('@')[0];
 };
 
 /* ───────────── title parsing ───────────── */
@@ -407,9 +418,10 @@ async function gfetch(url, opts = {}, retry = true) {
 }
 
 async function fetchCalendars() {
-  const r = await gfetch(`${CAL_API}/users/me/calendarList?minAccessRole=reader&fields=items(id,summary,primary,backgroundColor,accessRole)`);
+  const r = await gfetch(`${CAL_API}/users/me/calendarList?minAccessRole=reader&fields=items(id,summary,summaryOverride,primary,backgroundColor,accessRole)`);
   state.calendars = r.items || [];
   state.calendarsAt = Date.now();
+  LS.set('calendars', state.calendars.map(({ id, summary, summaryOverride, primary, backgroundColor, accessRole }) => ({ id, summary, summaryOverride, primary, backgroundColor, accessRole })));
 }
 async function fetchGoogleEvents() {
   const s = state.settings, now = Date.now();
@@ -640,7 +652,6 @@ function openEndSheet(l) {
       <div class="big">🎉</div>
       <h2 style="margin:6px 0 4px">${esc(l.name)} 수업이 끝났어요</h2>
       <div style="margin:10px 0">${whenLine(l, 'lg')}</div>
-      <p class="muted small">기억이 생생할 때 수업 내용과 다음 수업 계획을 남겨두세요.</p>
       <div class="stack" style="margin-top:16px">
         <a class="btn primary block" href="#/log/${encodeURIComponent(l.id)}" data-act="closeSheet">✍️ 지금 종료 기록 작성</a>
         <button class="btn ghost block" data-act="closeSheet">나중에</button>
@@ -726,11 +737,11 @@ function sessionCard(s, { band = '' } = {}) {
     done: `<a class="btn sm" href="#/session/${id}">기록 보기</a>`,
   }[st];
   const pl = suggestPlace(s);
-  return `<article class="card session ${band ? 'band-' + band : ''}" style="${gvar(s.genre)}">
+  return `<article class="card session postit ${band ? 'band-' + band : ''}" style="${gvar(s.genre)};${postit(s)}">
     <div class="grow">
       ${whenLine(s)}
       <div class="title">${esc(s.name)}</div>
-      <div class="meta-row">${genreChip(s.genre)} ${statusBadge(s)}${pl ? `<span class="tiny">📍 ${esc(pl)}</span>` : ''}${multiCal() ? `<span class="tiny">📅 ${esc(calName(s.calId))}</span>` : ''}</div>
+      <div class="meta-row">${genreChip(s.genre)} ${statusBadge(s)}${pl ? `<span class="tiny">📍 ${esc(pl)}</span>` : ''}${multiCal() && calName(s.calId) ? `<span class="tiny">📅 ${esc(calName(s.calId))}</span>` : ''}</div>
       ${st !== 'done' ? planPreview(plan) : ''}
       <div class="row wrap" style="margin-top:10px">${action}</div>
     </div>
@@ -781,7 +792,7 @@ function viewToday() {
   };
   return `
     <section class="hero row between">
-      <div><div class="eyebrow">오늘의 수업</div><h1 class="today-date">${fmtLong(now)}</h1></div>
+      <h1 class="today-date">${fmtLong(now)}</h1>
       <button class="btn ghost sm" data-act="refresh" id="syncBtn">${state.loading ? '<span class="spinner"></span>' : '↻'} 새로고침</button>
     </section>
     ${state.offline ? `<div class="card small offline-note">📴 저장된 일정으로 보는 중이에요. 기록은 이 기기에 저장되고, 연결하면 자동으로 동기화돼요. <button class="btn sm" data-act="reconnect">동기화</button></div>` : state.error ? `<div class="card warn small">⚠️ ${esc(state.error)} <button class="btn sm" data-act="reconnect">다시 연결</button></div>` : ''}
@@ -860,10 +871,8 @@ function viewPlanList() {
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(l);
   }
-  const withPlan = upcoming.filter((l) => rec(l.id).plan).length;
   return `
-    <section class="hero"><div class="eyebrow">앞으로 30일</div><h1>수업 계획</h1>
-      <p class="muted small" style="margin-top:4px">${upcoming.length}개 수업 중 ${withPlan}개에 계획이 있어요.</p></section>
+    <section class="hero"><h1>🎯 수업 계획</h1></section>
     ${[...groups.entries()].map(([w, ls]) => `<h2 class="week">${w}</h2><div class="session-grid">${ls.map((s) => sessionCard(s)).join('')}</div>`).join('')
       || empty('앞으로 30일 동안 예정된 수업이 없어요.')}`;
 }
@@ -1159,11 +1168,16 @@ function noteMeta(e) {
   return `<div class="note-meta">${genreChip(e.genre)}<span class="ellipsis">${esc(e.name)}</span></div>`;
 }
 const noteDate = (t, extra = '') => `<div class="note-date when-line sm">${dateParts(t)}${extra}</div>`;
-function filterBar(base, all, g, term, placeholder) {
+function searchBtn(base, q) {
+  const open = q.get('s') === '1' || !!q.get('q');
+  const p = new URLSearchParams(q); p.delete('s'); p.delete('q'); if (!open) p.set('s', '1');
+  return `<a class="icon-btn ${open ? 'on' : ''}" href="#/${base}?${p}" aria-label="검색">🔍</a>`;
+}
+function filterBar(base, all, g, term, placeholder, open = true) {
   const counts = {};
   for (const e of all) counts[e.genre] = (counts[e.genre] || 0) + 1;
   const href = (x) => `#/${base}?${new URLSearchParams({ ...(x ? { g: x } : {}), ...(term ? { q: term } : {}) })}`;
-  return `<form data-form="filter" data-base="${base}" style="margin:14px 0 10px"><input type="search" name="q" value="${esc(term)}" placeholder="${placeholder}" data-g="${esc(g)}"></form>
+  return `${open ? `<form data-form="filter" data-base="${base}" style="margin:10px 0"><input type="search" name="q" value="${esc(term)}" placeholder="${placeholder}" data-g="${esc(g)}" data-autofocus></form>` : ''}
     ${Object.keys(counts).length > 1 ? `<nav class="chips"><a href="${href('')}" class="${g ? '' : 'on'}">전체<small>${all.length}</small></a>
       ${Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([x, n]) => `<a href="${href(x)}" class="${g === x ? 'on' : ''}">${esc(x)}<small>${n}</small></a>`).join('')}</nav>` : ''}`;
 }
@@ -1195,7 +1209,7 @@ function ideaEntries() {
 }
 function ideaCard(e) {
   const href = e.free ? `#/idea/${encodeURIComponent(e.fid)}` : `#/session/${encodeURIComponent(e.sid)}`;
-  return `<div class="card note-card" data-okey="${esc(e.key)}" style="${gvar(e.genre)}">
+  return `<div class="card note-card postit" data-okey="${esc(e.key)}" style="${gvar(e.genre)};${postit(e)}">
     <div class="note-head">${e.free ? `<div class="note-date when-line sm">${dateParts(e.start, { noD: true })}<span>작성</span></div>` : noteDate(e.start)}${dragHandle}</div>
     <a class="note-body" href="${href}">${esc(e.text)}</a>
     <div class="note-meta">${e.free ? `<span class="chip">✏️ 직접 작성</span><a class="tiny" href="${href}">수정 ›</a>` : `${genreChip(e.genre)}<span class="ellipsis">${esc(e.name)}</span>`}</div>
@@ -1206,14 +1220,13 @@ function viewIdeas(q) {
   const all = ideaEntries();
   const list = ordered(applyFilter(all, g, term, (e) => [e.text, e.name, e.genre].join(' ')), 'ideas');
   return `
-    <section class="hero row between wrap">
-      <div><div class="eyebrow">종료 기록 + 직접 작성</div><h1>💡 비즈니스 아이디어</h1>
-        <p class="muted small" style="margin-top:4px">${all.length}개 · <b>⠿</b>를 끌어서 우선순위대로 정렬하세요.</p></div>
-      <a class="btn primary sm" href="#/idea/new">+ 아이디어 추가</a>
+    <section class="hero row between page-head">
+      <h1>💡 아이디어</h1>
+      <div class="head-acts">${searchBtn('ideas', q)}<a class="btn primary sm" href="#/idea/new">+ 추가</a></div>
     </section>
-    ${filterBar('ideas', all, g, term, '🔍 아이디어 검색')}
+    ${filterBar('ideas', all, g, term, '아이디어 검색', q.get('s') === '1' || !!term)}
     <div class="cards" data-sortable="ideas">${list.map(ideaCard).join('')}</div>
-    ${list.length ? '' : empty(term || g ? '조건에 맞는 아이디어가 없어요.' : '아직 아이디어가 없어요. <b>+ 아이디어 추가</b>를 누르거나, 종료 기록의 <b>비즈니스 아이디어</b> 칸을 채워보세요.')}`;
+    ${list.length ? '' : empty(term || g ? '조건에 맞는 아이디어가 없어요.' : '아직 아이디어가 없어요.')}`;
 }
 function viewIdeaEdit(id) {
   const isNew = id === 'new';
@@ -1250,7 +1263,7 @@ const freePractices = () => Object.entries(state.db.practices || {}).filter(([, 
   .map(([id, x]) => ({ key: 'p:' + id, fid: id, tasks: x.text, done: !!x.done, genre: FREE, name: '', start: x.createdAt, free: true }))
   .sort((a, b) => b.start - a.start); // 새로 추가한 연습이 맨 위
 function freeDrillRow(e) {
-  return `<div class="card note-card free-row ${e.done ? 'done' : ''}" data-okey="${esc(e.key)}">
+  return `<div class="card note-card postit free-row ${e.done ? 'done' : ''}" data-okey="${esc(e.key)}" style="${postit(null)}">
     <label class="check grow" style="padding:0">
       <input type="checkbox" data-act-change="togglePractice" data-key="${esc(e.key)}" ${e.done ? 'checked' : ''}>
       <div class="note-body grow">${esc(e.tasks)}</div>
@@ -1261,7 +1274,7 @@ function freeDrillRow(e) {
 function practiceCard(e, { sortable = false, timeOnly = false } = {}) {
   if (e.free) return freeDrillRow(e);
   const head = timeOnly ? (e.scheduled ? `<div class="when-line"><span class="tm">${fmtTime(e.start)}</span></div>` : '<div class="note-date"><b>다음 일정 미정</b></div>') : e.scheduled ? noteDate(e.start, e.end ? `<span class="tm">${fmtTime(e.start)}</span>` : '') : '<div class="note-date"><b>다음 일정 미정</b></div>';
-  return `<div class="card note-card ${e.done ? 'done' : ''} ${e.free ? 'free' : ''}" data-okey="${esc(e.key)}" style="${gvar(e.genre)}">
+  return `<div class="card note-card postit ${e.done ? 'done' : ''} ${e.free ? 'free' : ''}" data-okey="${esc(e.key)}" style="${gvar(e.genre)};${postit(e)}">
     <div class="note-head">${head}${sortable ? dragHandle : ''}</div>
     <label class="check" style="padding:0">
       <input type="checkbox" data-act-change="togglePractice" data-key="${esc(e.key)}" ${e.done ? 'checked' : ''}>
@@ -1279,7 +1292,7 @@ const doneDays = (t) => Object.entries(t.days || {}).filter(([, v]) => v?.v).map
 function trackRow(t) {
   const today = ymdOf(), done = !!t.days?.[today]?.v;
   const mon = today.slice(0, 7), n = doneDays(t).filter((k) => k.startsWith(mon)).length;
-  return `<div class="card note-card free-row track-row ${done ? 'hatched' : ''}" data-okey="${esc(t.key)}">
+  return `<div class="card note-card postit free-row track-row ${done ? 'hatched' : ''}" data-okey="${esc(t.key)}" style="${postit(null)}">
     <label class="check grow" style="padding:0">
       <input type="checkbox" data-act-change="toggleTrack" data-id="${esc(t.id)}" ${done ? 'checked' : ''}>
       <div class="grow" style="min-width:0"><div class="note-body">${esc(t.text)}</div><div class="tiny">이번 달 ${n}일${done ? ' · 오늘 완료' : ''}</div></div>
@@ -1306,7 +1319,7 @@ function viewTrack(id, q) {
   return `
     <a class="btn ghost sm" href="#/practice">← 연습할 것</a>
     <section class="hero row between" style="margin-top:8px;align-items:flex-start">
-      <div class="grow"><div class="eyebrow">🔁 트래킹 조회</div><h1 style="font-size:20px">${esc(t.text)}</h1>
+      <div class="grow"><h1 style="font-size:20px">${esc(t.text)}</h1>
         <p class="tiny" style="margin-top:4px">전체 ${days.length}일 실행 · 시작 ${fmtShort(t.createdAt)}</p></div>
       <select class="month-select" data-act-change="trackMonth" data-id="${esc(id)}">${months.map((k) => `<option value="${k}" ${k === m ? 'selected' : ''}>${ymLabel(k)}</option>`).join('')}</select>
     </section>
@@ -1323,8 +1336,7 @@ function viewTrackEdit(id) {
   if (!t || t.deleted) return `<a class="btn ghost sm" href="#/practice">← 연습할 것</a>${empty('트래킹 항목을 찾을 수 없어요.')}`;
   return `
     <a class="btn ghost sm" href="#/practice">← 연습할 것</a>
-    <section class="hero" style="margin-top:8px"><h1>🔁 ${isNew ? '트래킹 연습 추가' : '트래킹 연습 수정'}</h1>
-      <p class="muted small">매일 체크하는 연습이에요. 완료하면 그날은 빗금 처리되고, 다음 날 다시 미완료로 돌아와요. 실행한 날짜는 📅 조회에서 볼 수 있어요.</p></section>
+    <section class="hero" style="margin-top:8px"><h1>🔁 ${isNew ? '트래킹 연습 추가' : '트래킹 연습 수정'}</h1></section>
     <form data-form="track" data-id="${esc(id)}">
       <label class="field"><span>연습 내용</span><textarea name="text" rows="2" placeholder="예) 아이솔레이션 10분">${esc(t.text)}</textarea></label>
       <div class="row wrap" style="margin-top:10px">
@@ -1362,24 +1374,22 @@ function viewPractice(q) {
     return `<h2 class="band ${cls}">${title} <small>${n > 2 ? dLabel(gp.k) + ' · ' : n <= 2 ? fmtShort(gp.k) + ' · ' : ''}${gp.items.length}개</small></h2>`;
   };
   const past = plan.filter((e) => e.scheduled && e.start < t0).sort((a, b) => b.start - a.start);
-  const left = upcoming.filter((e) => !e.done).length + free.filter((e) => !e.done).length;
   const allHref = `#/practice?${new URLSearchParams({ ...(g ? { g } : {}), ...(term ? { q: term } : {}), ...(showAll ? {} : { all: '1' }) })}`;
   return `
-    <section class="hero row between wrap">
-      <div><div class="eyebrow">수업 계획 + 직접 추가</div><h1>🏠 연습할 것</h1>
-        <p class="muted small" style="margin-top:4px">남은 연습 ${left}개 · 직접 추가한 연습은 <b>⠿</b>로 순서를 바꾸고, 다 한 건 체크하세요.</p></div>
-      <a class="btn primary sm" href="#/drill/new">+ 연습 추가</a>
+    <section class="hero row between page-head">
+      <h1>🏠 연습할 것</h1>
+      <div class="head-acts">${searchBtn('practice', q)}<a class="btn primary sm" href="#/drill/new">+ 연습 추가</a></div>
     </section>
-    ${filterBar('practice', all, g, term, '🔍 연습 내용 검색')}
+    ${filterBar('practice', all, g, term, '연습 내용 검색', q.get('s') === '1' || !!term)}
     <h2 class="row between"><span>🔁 트래킹 연습</span><a class="btn ghost sm" style="white-space:nowrap" href="#/trackedit/new">+ 트래킹</a></h2>
-    ${tracks.length ? `<div class="cards free-list" data-sortable="tracks">${tracks.map(trackRow).join('')}</div>` : '<p class="tiny">매일·매달 꾸준히 확인하고 싶은 연습을 추가해 보세요.</p>'}
+    ${tracks.length ? `<div class="cards free-list" data-sortable="tracks">${tracks.map(trackRow).join('')}</div>` : ''}
     ${freeSorted.length ? `
       <h2>📌 직접 추가한 연습 <span class="tiny" style="font-weight:600">${freeSorted.length > 3 && !showAll ? `상위 3개 / 전체 ${freeSorted.length}개` : `${freeSorted.length}개`}</span></h2>
       <div class="cards free-list ${showAll ? '' : 'top3'}" data-sortable="practiceFree">${freeSorted.map((e) => practiceCard(e, { sortable: true })).join('')}</div>
       ${freeSorted.length > 3 ? `<a class="btn ghost sm" href="${allHref}" style="margin-top:8px">${showAll ? '상위 3개만 보기' : `나머지 ${freeSorted.length - 3}개 더 보기`}</a>` : ''}` : ''}
     <h2>다가오는 수업</h2>
     ${groups.map((gp) => `${groupHead(gp)}<div class="cards">${gp.items.map((e) => practiceCard(e, { timeOnly: true })).join('')}</div>`).join('')}
-    ${upcoming.length ? '' : empty('다가오는 수업에 연습할 것이 없어요. 종료 기록이나 수업 계획에서 <b>수업 전까지 연습할 것</b>을 적어보세요.')}
+    ${upcoming.length ? '' : empty('다가오는 수업에 연습할 것이 없어요.')}
     ${past.length ? `<details style="margin-top:22px"><summary class="section-title" style="cursor:pointer">지난 연습 ${past.length}개</summary>
       <div class="cards">${past.map((e) => practiceCard(e)).join('')}</div></details>` : ''}`;
 }
@@ -1389,8 +1399,7 @@ function viewDrillEdit(id) {
   if (!it || it.deleted) return `<a class="btn ghost sm" href="#/practice">← 연습할 것</a>${empty('연습을 찾을 수 없어요.')}`;
   return `
     <a class="btn ghost sm" href="#/practice">← 연습할 것</a>
-    <section class="hero" style="margin-top:8px"><h1>🏠 ${isNew ? '연습 추가' : '연습 수정'}</h1>
-      <p class="muted small">수업 계획과 상관없이 따로 챙길 연습이에요. 연습 탭 맨 위에 최대 3개까지 먼저 보여요.</p></section>
+    <section class="hero" style="margin-top:8px"><h1>🏠 ${isNew ? '연습 추가' : '연습 수정'}</h1></section>
     <form data-form="drill" data-id="${esc(id)}" style="margin-top:16px">
       <label class="field"><span>연습할 것</span><textarea name="text" rows="4" placeholder="예) 매일 아이솔레이션 10분" required>${esc(it.text)}</textarea></label>
       ${isNew ? '' : `<label class="check"><input type="checkbox" name="done" ${it.done ? 'checked' : ''}><span>다 했어요</span></label>`}
@@ -1415,11 +1424,11 @@ function viewContacts(q) {
   }
   const orgs = [...groups.keys()].sort((a, b) => (!a) - (!b) || a.localeCompare(b, 'ko'));
   return `
-    <section class="hero row between wrap">
-      <div><div class="eyebrow">기관 · 담당자</div><h1>👥 관계인 정보</h1></div>
-      <a class="btn primary sm" href="#/contacts/new">+ 관계인 추가</a>
+    <section class="hero row between page-head">
+      <h1>👥 관계인</h1>
+      <div class="head-acts">${searchBtn('contacts', q)}<a class="btn primary sm" href="#/contacts/new">+ 추가</a></div>
     </section>
-    <form data-form="filter" data-base="contacts" style="margin:14px 0 10px"><input type="search" name="q" value="${esc(term)}" placeholder="🔍 기관, 이름, 연락처, 메모 검색"></form>
+    ${q.get('s') === '1' || term ? `<form data-form="filter" data-base="contacts" style="margin:10px 0"><input type="search" name="q" value="${esc(term)}" placeholder="기관, 이름, 연락처, 메모 검색" data-autofocus></form>` : ''}
     ${orgs.map((org) => {
       const on = state.db.orgNotes?.[org]?.note;
       return `<section class="card org-group">
@@ -1459,7 +1468,6 @@ function viewContactEdit(id) {
       <label class="field"><span>📞 연락처</span><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="010-0000-0000"></label>
       <label class="field"><span>✉️ 메일주소</span><input type="email" name="email" value="${esc(c.email)}" placeholder="name@example.com"></label>
       <label class="field"><span>📝 비고 <em>이 담당자에 대한 메모</em></span><textarea name="note" rows="4">${esc(c.note)}</textarea></label>
-      <p class="tiny">기관 전체에 대한 메모는 목록에서 기관 이름 옆 <b>기관 메모</b>로 남길 수 있어요.</p>
       <div class="sticky-actions">
         <button class="btn primary grow" type="submit">저장</button>
         ${isNew ? '' : `<button class="btn danger" type="button" data-act="deleteContact" data-id="${esc(id)}">삭제</button>`}
@@ -1471,7 +1479,7 @@ function viewOrgNote(org) {
   const people = contactsList().filter((c) => c.org === org);
   return `
     <a class="btn ghost sm" href="#/contacts">← 관계인 정보</a>
-    <section class="hero" style="margin-top:8px"><div class="eyebrow">기관 메모</div><h1>🏢 ${esc(org)}</h1>
+    <section class="hero" style="margin-top:8px"><h1>🏢 ${esc(org)}</h1>
       <p class="muted small">담당자 ${people.length}명: ${people.map((p) => esc(p.name)).join(', ') || '-'}</p></section>
     <form data-form="orgNote" data-org="${esc(org)}" style="margin-top:16px">
       <label class="field"><span>📝 비고 <em>기관에 대한 메모 (협업 이력, 계약 조건, 특이사항 등)</em></span><textarea name="note" rows="8">${esc(n)}</textarea></label>
@@ -1529,6 +1537,7 @@ function render({ soft = false } = {}) {
   const y = soft ? window.scrollY : 0;
   app.innerHTML = v();
   initSortables(); initTabSortable();
+  if (!soft) { const af = app.querySelector('[data-autofocus]'); if (af && !af.value) af.focus(); }
   window.scrollTo(0, y);
   updateBadge();
 }
