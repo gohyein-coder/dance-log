@@ -826,3 +826,5 @@ h2.band.band-tomorrow { transform: rotate(-1.2deg); }
   }
   .card.postit::after { box-shadow: 8px 12px 14px rgba(0,0,0,.7); }
 }
+.head-acts .btn.sm { padding: 6px 11px; }
+@media (max-width: 420px) { .page-head h1 { font-size: 21px; } .head-acts { gap: 5px; } .head-acts .btn.sm { padding: 6px 9px; font-size: 13px; } }

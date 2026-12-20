@@ -1378,10 +1378,10 @@ function viewPractice(q) {
   return `
     <section class="hero row between page-head">
       <h1>🏠 연습할 것</h1>
-      <div class="head-acts">${searchBtn('practice', q)}<a class="btn primary sm" href="#/drill/new">+ 연습 추가</a></div>
+      <div class="head-acts">${searchBtn('practice', q)}<a class="btn primary sm" href="#/drill/new">+ 연습</a><a class="btn primary sm" href="#/trackedit/new">+ 트래킹</a></div>
     </section>
     ${filterBar('practice', all, g, term, '연습 내용 검색', q.get('s') === '1' || !!term)}
-    <h2 class="row between"><span>🔁 트래킹 연습</span><a class="btn ghost sm" style="white-space:nowrap" href="#/trackedit/new">+ 트래킹</a></h2>
+    ${tracks.length ? '<h2>🔁 트래킹 연습</h2>' : ''}
     ${tracks.length ? `<div class="cards free-list" data-sortable="tracks">${tracks.map(trackRow).join('')}</div>` : ''}
     ${freeSorted.length ? `
       <h2>📌 직접 추가한 연습 <span class="tiny" style="font-weight:600">${freeSorted.length > 3 && !showAll ? `상위 3개 / 전체 ${freeSorted.length}개` : `${freeSorted.length}개`}</span></h2>
