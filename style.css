@@ -660,3 +660,11 @@ button.row-edit { background: none; border: 0; cursor: pointer; font-size: 14px;
 .cal-day.on { color: var(--ink); font-weight: 800; border-color: var(--accent); background-image: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--accent) 35%, transparent) 0 2px, transparent 2px 7px); }
 .cal-day.today { outline: 2px solid var(--ink); outline-offset: -1px; }
 .day-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* 교보손글씨 2025 (교보문고 무료 배포 서체, 웹 임베딩) — 입력 칸·표지 문장 */
+@font-face {
+  font-family: "KyoboHandwriting2025";
+  src: url("fonts/kyobo/KyoboHandwriting2025.woff2") format("woff2");
+  font-weight: normal;
+  font-display: swap;
+}

@@ -1,6 +1,6 @@
 /* DanceLog service worker: 오프라인 앱 셸 캐시 + 알림 클릭 처리 */
-const CACHE = 'dancelog-v24';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/pretendard/pretendard.css', 'vendor/Sortable.min.js'];
+const CACHE = 'dancelog-v25';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/pretendard/pretendard.css', 'vendor/Sortable.min.js', 'fonts/kyobo/KyoboHandwriting2025.woff2'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
