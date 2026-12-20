@@ -32,7 +32,7 @@ const LS = {
   del(k) { localStorage.removeItem('dl.' + k); },
 };
 const startOfDay = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return +d; };
-const fmtDate = (t, opt = {}) => new Date(t).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short', ...opt });
+const fmtDate = (t, opt = {}) => { const d = new Date(t); return `${d.getMonth() + 1}월 ${d.getDate()}일 ${WD[d.getDay()]}`; };
 const fmtTime = (t) => new Date(t).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
 const fmtRange = (s) => `${fmtTime(s.start)}–${fmtTime(s.end)}`;
 const relDay = (t) => {
@@ -153,6 +153,10 @@ function normEvent(e) {
     calId: e._cal || 'primary',
   };
 }
+const ATT = ['출강', '휴강', '보강', '대강'];
+const attOf = (log) => (ATT.includes(log?.att) ? log.att : log?.attended === false ? '휴강' : '출강');
+const isOff = (log) => attOf(log) === '휴강';
+const attBadge = (log) => { const a = attOf(log); return a === '출강' ? '' : `<span class="status att-${a === '휴강' ? 'off' : 'extra'}">${a}</span>`; };
 const metaOf = (s) => ({ title: s.title, name: s.name, genre: s.genre, classKey: s.classKey, start: s.start, end: s.end, location: s.location || '', calId: s.calId || 'primary' });
 
 /* ───────────── sessions & records ───────────── */
@@ -243,6 +247,16 @@ function mergeDb(a, b) {
   }
   for (const [id, r] of Object.entries(b.records || {})) {
     if (!out.records[id] || (r.updatedAt || 0) > (out.records[id].updatedAt || 0)) out.records[id] = r;
+  }
+  // 트래킹 연습: 항목은 최신 것, 날짜별 체크는 날짜마다 최신 것
+  out.trackers = { ...(a.trackers || {}) };
+  for (const [id, t] of Object.entries(b.trackers || {})) {
+    const c = out.trackers[id];
+    if (!c) { out.trackers[id] = t; continue; }
+    const base = (t.updatedAt || 0) > (c.updatedAt || 0) ? t : c;
+    const days = { ...(c.days || {}) };
+    for (const [k, v] of Object.entries(t.days || {})) if (!days[k] || (v?.at || 0) > (days[k]?.at || 0)) days[k] = v;
+    out.trackers[id] = { ...base, days, updatedAt: Math.max(t.updatedAt || 0, c.updatedAt || 0) };
   }
   // 기록철 표지(꾸밈) · 인덱스 색
   const ca = a.cover, cb = b.cover;
@@ -662,17 +676,17 @@ const placeField = (name, value, label = '장소') =>
 /* ───────────── date / time display ───────────── */
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
 const dayDiff = (t) => Math.round((startOfDay(t) - startOfDay(Date.now())) / DAY);
-const fmtLong = (t) => { const d = new Date(t); return `${d.getMonth() + 1}월 ${d.getDate()}일 ${WD[d.getDay()]}요일`; };
+const fmtLong = (t) => { const d = new Date(t); return `${d.getMonth() + 1}월 ${d.getDate()}일 ${WD[d.getDay()]}`; };
 const fmtShort = (t) => { const d = new Date(t); const y = d.getFullYear() !== new Date().getFullYear() ? `${String(d.getFullYear()).slice(2)}.` : ''; return `${y}${d.getMonth() + 1}.${String(d.getDate()).padStart(2, '0')} (${WD[d.getDay()]})`; };
 const fmtDur = (s) => { const m = Math.round((s.end - s.start) / MIN); const h = Math.floor(m / 60); return h ? `${h}시간${m % 60 ? ' ' + (m % 60) + '분' : ''}` : `${m}분`; };
-// 한 줄 날짜 표시:  D-3 · 12.09 · 수요일 · 20:00–21:20
+// 한 줄 날짜 표시:  D-3 · 12.09 · 수 · 20:00–21:20
 const dLabel = (t) => { const n = dayDiff(t); return n === 0 ? 'D-DAY' : n > 0 ? `D-${n}` : `D+${-n}`; };
 function dateParts(t, { noD = false } = {}) {
   const d = new Date(t), w = d.getDay(), n = dayDiff(t);
   const y = d.getFullYear() !== new Date().getFullYear() ? `${String(d.getFullYear()).slice(2)}.` : '';
   return `${noD ? '' : `<span class="dl ${n === 0 ? 'now' : n > 0 && n <= 3 ? 'soon' : n < 0 ? 'past' : ''}">${dLabel(t)}</span>`}`
     + `<span class="dt">${y}${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}</span>`
-    + `<span class="wd ${w === 0 ? 'sun' : w === 6 ? 'sat' : ''}">${WD[w]}요일</span>`;
+    + `<span class="wd ${w === 0 ? 'sun' : w === 6 ? 'sat' : ''}">${WD[w]}</span>`;
 }
 const whenLine = (s, cls = '', opt = {}) =>
   `<div class="when-line ${cls}">${dateParts(s.start, opt)}<span class="tm">${fmtTime(s.start)}–${fmtTime(s.end)}</span></div>`;
@@ -799,7 +813,10 @@ function viewLog(id, q) {
       ${prev && !plan && rec(prev.id).log.hard ? `<div class="card flat small"><b>지난 수업(${fmtDate(prev.start)}) 보완할 점</b><br><span class="muted">${nl2br(rec(prev.id).log.hard)}</span></div>` : ''}
 
       <div class="section-title">📝 오늘의 종료 기록</div>
-      <label class="check"><input type="checkbox" name="absent" ${log.attended === false ? 'checked' : ''}><span>결석했어요 <span class="tiny">(체크 시 출석 통계에서 제외)</span></span></label>
+      <fieldset class="att-pick"><legend>수업 구분</legend>
+        <div class="att-main">${['출강', '휴강'].map((a) => `<label><input type="radio" name="att" value="${a}" ${attOf(log) === a ? 'checked' : ''}><span>${a}</span></label>`).join('')}</div>
+        <div class="att-extra">${['보강', '대강'].map((a) => `<label><input type="radio" name="att" value="${a}" ${attOf(log) === a ? 'checked' : ''}><span>${a}</span></label>`).join('')}</div>
+      </fieldset>
       ${placeField('place', log.place || suggestPlace(s))}
       <label class="field"><span>수업 내용 <em>곡 · 안무 · 동작 · 테크닉</em></span><textarea name="learned" placeholder="예) 바운스 다운/업, 롤링 응용 8카운트">${esc(log.learned)}</textarea></label>
       <label class="field"><span>잘된 점</span><textarea name="good" rows="2">${esc(log.good)}</textarea></label>
@@ -893,12 +910,12 @@ function archiveBrief(e) {
   const log = e.log, kv = (k, v) => (v ? `<dl class="kv"><dt>${k}</dt><dd>${esc(v)}</dd></dl>` : '');
   const place = log.place || e.location;
   const more = [place ? `<div class="tiny" style="margin-bottom:10px">📍 ${esc(place)}</div>` : '', lines(log.learned).length > 2 ? kv('수업 내용 전체', log.learned) : '', kv('잘된 점', log.good), kv('어려웠던 점 · 보완할 점', log.hard), kv('💡 비즈니스 아이디어', log.feedback),
-    log.attended === false ? '' : `<div class="row small" style="gap:18px"><span>컨디션 <span class="stars">${stars(log.condition)}</span></span><span>만족도 <span class="stars">${stars(log.satisfaction)}</span></span></div>`,
+    isOff(log) ? '' : `<div class="row small" style="gap:18px"><span>컨디션 <span class="stars">${stars(log.condition)}</span></span><span>만족도 <span class="stars">${stars(log.satisfaction)}</span></span></div>`,
     log.tags?.length ? `<div class="tiny" style="margin-top:6px">${log.tags.map((t) => '#' + esc(t)).join(' ')}</div>` : ''].join('');
   return `<details class="binder-entry brief">
     <summary>
       <div class="entry-head">${whenLine(e, 'sm', { noD: true })}<span class="more-ico" aria-hidden="true">▾</span></div>
-      <div class="brief-learned">${log.attended === false ? '<span class="status upcoming">결석</span> ' : ''}${esc(lines(log.learned || log.good).slice(0, 2).join('\n') || '—')}</div>
+      <div class="brief-learned">${attBadge(log)}${attBadge(log) ? ' ' : ''}${esc(lines(log.learned || log.good).slice(0, 2).join('\n') || '—')}</div>
     </summary>
     <div class="brief-more">${more}<a class="tiny" href="#/log/${encodeURIComponent(e.id)}">기록 수정 ›</a></div>
   </details>`;
@@ -908,10 +925,10 @@ function archiveRecord(e, { withName = false, noChip = false } = {}) {
   return `<article class="binder-entry">
     ${withName ? `<div class="row" style="gap:6px;margin-bottom:6px">${noChip ? '' : genreChip(e.genre)}<b>${esc(e.name)}</b></div>` : ''}
     <div class="entry-head">${whenLine(e, 'sm', { noD: true })}<a class="tiny" href="#/log/${encodeURIComponent(e.id)}">수정</a></div>
-    ${log.attended === false ? '<p><span class="status upcoming">결석</span></p>' : ''}
+    ${attBadge(log) ? `<p>${attBadge(log)}</p>` : ''}
     ${log.place ? `<div class="tiny" style="margin:2px 0 8px">📍 ${esc(log.place)}</div>` : ''}
     ${kv('수업 내용', log.learned)}${kv('잘된 점', log.good)}${kv('어려웠던 점 · 보완할 점', log.hard)}${kv('💡 비즈니스 아이디어', log.feedback)}
-    ${log.attended === false ? '' : `<div class="row small" style="gap:18px">
+    ${isOff(log) ? '' : `<div class="row small" style="gap:18px">
       <span>컨디션 <span class="stars">${stars(log.condition)}</span></span><span>만족도 <span class="stars">${stars(log.satisfaction)}</span></span></div>`}
     ${log.tags?.length ? `<div class="tiny" style="margin-top:6px">${log.tags.map((t) => '#' + esc(t)).join(' ')}</div>` : ''}
   </article>`;
@@ -953,6 +970,7 @@ function binderGenres(list) {
 function viewArchive(q) {
   const ck = q.get('c') || '';
   const term = (q.get('q') || '').trim().toLowerCase();
+  const showSearch = !!term || q.get('s') === '1';
   const all = archiveEntries();
   const list = term ? all.filter((e) => JSON.stringify([e.name, e.genre, e.log]).toLowerCase().includes(term)) : all;
   const bg = binderGenres(list);
@@ -961,36 +979,36 @@ function viewArchive(q) {
   if (bg.etc) classes.push(bg.etc);
   const cur = classes.find((c) => c.key === ck);
   const href = (c, m) => `#/archive?${new URLSearchParams({ ...(c ? { c } : {}), ...(m ? { m } : {}), ...(term ? { q: term } : {}) })}`;
-  const tabs = classes.map((c) => `<a class="binder-tab ${c.key === ck ? 'on' : ''}" href="${href(c.key)}" ${c.key === 'g:__etc' ? '' : `data-okey="${esc(c.key)}"`} style="${tabVars(c.key, c.genre)}">
-      <span class="t-name">${esc(c.name)}</span></a>`).join('');
+  // 세로쓰기 인덱스: 한 줄에 최대 7칸, 넘치면 2열·3열로 (스크롤 없이 한 화면에)
+  const n = classes.length + 1, cols = Math.max(1, Math.ceil(n / 7)), rows = Math.ceil(n / cols);
+  const tabs = classes.map((c) => `<a class="binder-tab ${c.key === ck ? 'on' : ''}" href="${href(c.key)}" ${c.key === 'g:__etc' ? '' : `data-okey="${esc(c.key)}"`} style="${tabVars(c.key, c.genre)}"><span class="t-name">${esc(c.name)}</span></a>`).join('');
   let page;
   if (!cur) {
-    // 표지: 위 = 꾸밈 칸(글·이미지), 아래 = 오늘 쓴 기록 (없으면 빈 페이지)
+    // 표지: 수첩 겉면처럼 한 문장 (가운데, 위에서 1/3 지점)
     const cv = state.db.cover || {};
     const todays = all.filter((e) => dayDiff(e.start) === 0).sort((x, y) => x.start - y.start);
-    page = `<div class="binder-cover">
-      <div class="deco-box">
-        <textarea class="deco-text" data-cover-text rows="2" maxlength="80" placeholder="여기에 한두 줄 자유롭게 적어보세요">${esc(cv.text || '')}</textarea>
+    page = `<div class="cover-face">
+        <textarea class="cover-line hand" data-cover-text rows="2" maxlength="80" placeholder="눌러서 한 문장을 적어보세요">${esc(cv.text || '')}</textarea>
+        <div class="cover-label">DANCE LOG</div>
       </div>
-      <div class="cover-today">${todays.map((e) => archiveRecord(e, { withName: true })).join('')}</div>
-    </div>`;
+      ${todays.length ? `<div class="cover-today"><div class="section-title">오늘 쓴 기록</div>${todays.map((e) => archiveRecord(e, { withName: true })).join('')}</div>` : ''}`;
   } else {
     const months = [...new Set(cur.items.map((e) => ymKey(e.start)))];
     const m = q.get('m') || months[0] || 'all';
     const items = m === 'all' ? cur.items : cur.items.filter((e) => ymKey(e.start) === m);
-    const att = items.filter((e) => e.log.attended !== false);
-    const sats = att.map((e) => e.log.satisfaction).filter(Boolean);
+    const cnt = {}; for (const e of items) { const a = attOf(e.log); cnt[a] = (cnt[a] || 0) + 1; }
+    const sats = items.filter((e) => !isOff(e.log)).map((e) => e.log.satisfaction).filter(Boolean);
     const avg = sats.length ? (sats.reduce((x, y) => x + y, 0) / sats.length).toFixed(1) : '–';
     const curHex = state.db.tabColors?.[cur.key]?.color || '';
     page = `<div class="binder-head">
-        <div style="min-width:0"><div class="eyebrow" style="color:#a08a52">장르</div><h2 class="ellipsis">${esc(cur.name)}</h2></div>
-        <div class="row" style="gap:6px;flex:none">
-          ${months.length ? `<select class="month-select" data-act-change="archiveMonth" data-c="${esc(ck)}" data-q="${esc(term)}">
-            ${months.map((k) => `<option value="${k}" ${k === m ? 'selected' : ''}>${ymLabel(k)}</option>`).join('')}
-            <option value="all" ${m === 'all' ? 'selected' : ''}>전체 기간</option>
-          </select>` : ''}
-        </div>
+        <h2 class="ellipsis">${esc(cur.name)}</h2>
+        ${months.length ? `<select class="month-select" data-act-change="archiveMonth" data-c="${esc(ck)}" data-q="${esc(term)}">
+          ${months.map((k) => `<option value="${k}" ${k === m ? 'selected' : ''}>${ymLabel(k)}</option>`).join('')}
+          <option value="all" ${m === 'all' ? 'selected' : ''}>전체 기간</option>
+        </select>` : ''}
       </div>
+      ${months.length ? `<div class="tiny binder-stats">${ATT.filter((a) => cnt[a]).map((a) => `${a} ${cnt[a]}`).join(' · ') || '기록 없음'} · 만족도 ${avg}</div>` : ''}
+      ${items.map(archiveBrief).join('') || empty(months.length ? '이 달에는 기록이 없어요.' : '아직 이 장르의 기록이 없어요.')}
       <details class="tab-palette" ${state.paletteOpen ? 'open' : ''}>
         <summary>🎨 인덱스 색 바꾸기</summary>
         <div class="swatches">
@@ -998,22 +1016,24 @@ function viewArchive(q) {
           <label class="swatch custom" title="직접 고르기"><input type="color" value="${curHex || '#a78bfa'}" data-act-change="tabColorPick" data-c="${esc(cur.key)}">＋</label>
           <button type="button" class="deco-btn" data-act="tabColor" data-c="${esc(cur.key)}" data-color="">기본색</button>
         </div>
-      </details>
-      ${months.length ? `<div class="tiny binder-stats">${m === 'all' ? '전체 기간' : ymLabel(m)} · 출석 ${att.length}회 · 평균 만족도 ${avg}</div>` : ''}
-      ${items.map(archiveBrief).join('') || empty(months.length ? '이 달에는 기록이 없어요.' : '아직 이 장르의 기록이 없어요. 수업이 끝나면 종료 기록을 써보세요.')}`;
+      </details>`;
   }
   return `
-    <section class="hero row between wrap">
-      <div><div class="eyebrow">장르별 기록철</div><h1>기록 보관함</h1></div>
-      <div class="row"><button class="btn sm" data-act="exportCsv">CSV</button><button class="btn sm" data-act="exportJson">백업</button></div>
+    <section class="arch-top">
+      <h1>기록 보관함</h1>
+      <div class="row" style="gap:6px">
+        <a class="icon-btn" href="#/archive?${new URLSearchParams({ ...(ck ? { c: ck } : {}), ...(showSearch ? {} : { s: '1' }) })}" aria-label="검색">🔍</a>
+        <button class="btn sm" data-act="exportCsv">CSV</button><button class="btn sm" data-act="exportJson">백업</button>
+      </div>
     </section>
-    <form data-form="search" style="margin:14px 0 14px"><input type="search" name="q" value="${esc(term)}" placeholder="🔍 수업 내용, 아이디어, 장소, 키워드 검색" data-c="${esc(ck)}"></form>
-    <div class="binder">
+    ${showSearch ? `<form data-form="search" style="margin:8px 0 10px"><input type="search" name="q" value="${esc(term)}" placeholder="🔍 수업 내용, 아이디어, 장소, 키워드 검색" data-c="${esc(ck)}"></form>` : ''}
+    <div class="binder" style="--tab-cols:${cols}">
       <div class="binder-page ${cur ? '' : 'cover'}" style="${cur ? tabVars(cur.key, cur.genre) : ''}">${page}</div>
       <nav class="binder-tabs">
-        <a class="binder-tab home ${cur ? '' : 'on'}" href="${href('')}"><span class="t-name">표지</span></a>
-        <div class="tab-list" data-sortable-tabs>${tabs}</div>
-        ${classes.length > 1 ? '<p class="tab-hint">탭을 길게 눌러 위아래로 옮겨요</p>' : ''}
+        <div class="tab-grid" style="--rows:${rows}">
+          <a class="binder-tab home ${cur ? '' : 'on'}" href="${href('')}"><span class="t-name">표지</span></a>
+          <div class="tab-list" data-sortable-tabs>${tabs}</div>
+        </div>
       </nav>
     </div>`;
 }
@@ -1037,7 +1057,7 @@ function viewSession(id) {
     ${log ? `
       <div class="section-title">📝 종료 기록</div>
       <div class="card">
-        ${log.attended === false ? '<p><span class="status upcoming">결석</span></p>' : ''}
+        ${attBadge(log) ? `<p>${attBadge(log)}</p>` : ''}
         ${kv('장소', log.place)}${kv('수업 내용', log.learned)}${kv('잘된 점', log.good)}${kv('어려웠던 점 · 보완할 점', log.hard)}${kv('💡 비즈니스 아이디어', log.feedback)}
         <div class="row" style="gap:24px">
           <dl class="kv"><dt>컨디션</dt><dd class="stars">${stars(log.condition)}</dd></dl>
@@ -1223,7 +1243,7 @@ function freeDrillRow(e) {
       <input type="checkbox" data-act-change="togglePractice" data-key="${esc(e.key)}" ${e.done ? 'checked' : ''}>
       <div class="note-body grow">${esc(e.tasks)}</div>
     </label>
-    <a class="row-edit" href="#/drill/${encodeURIComponent(e.fid)}" aria-label="수정">✎</a>${dragHandle}
+    <a class="row-edit" href="#/drill/${encodeURIComponent(e.fid)}" aria-label="수정">✎</a><button type="button" class="row-edit" data-act="deleteDrill" data-id="${esc(e.fid)}" aria-label="삭제">🗑</button>${dragHandle}
   </div>`;
 }
 function practiceCard(e, { sortable = false, timeOnly = false } = {}) {
@@ -1239,6 +1259,68 @@ function practiceCard(e, { sortable = false, timeOnly = false } = {}) {
       : `${genreChip(e.genre)}<span class="ellipsis">${esc(e.name)}</span>${e.id ? `<a class="tiny" href="#/plan/${encodeURIComponent(e.id)}">계획 ›</a>` : ''}`}</div>
   </div>`;
 }
+/* ── 🔁 트래킹 연습: 매일 체크, 다음 날 자동으로 미완료, 실행한 날짜가 쌓임 ── */
+const ymdOf = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const ymdTime = (k) => +new Date(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10));
+const trackers = () => Object.entries(state.db.trackers || {}).filter(([, t]) => !t.deleted).map(([id, t]) => ({ id, key: 't:' + id, ...t }));
+const doneDays = (t) => Object.entries(t.days || {}).filter(([, v]) => v?.v).map(([k]) => k).sort();
+function trackRow(t) {
+  const today = ymdOf(), done = !!t.days?.[today]?.v;
+  const mon = today.slice(0, 7), n = doneDays(t).filter((k) => k.startsWith(mon)).length;
+  return `<div class="card note-card free-row track-row ${done ? 'hatched' : ''}" data-okey="${esc(t.key)}">
+    <label class="check grow" style="padding:0">
+      <input type="checkbox" data-act-change="toggleTrack" data-id="${esc(t.id)}" ${done ? 'checked' : ''}>
+      <div class="grow" style="min-width:0"><div class="note-body">${esc(t.text)}</div><div class="tiny">이번 달 ${n}일${done ? ' · 오늘 완료' : ''}</div></div>
+    </label>
+    <a class="row-edit" href="#/track/${encodeURIComponent(t.id)}" aria-label="트래킹 조회">📅</a>
+    <a class="row-edit" href="#/trackedit/${encodeURIComponent(t.id)}" aria-label="수정">✎</a>${dragHandle}
+  </div>`;
+}
+function viewTrack(id, q) {
+  const t = state.db.trackers?.[id];
+  if (!t || t.deleted) return `<a class="btn ghost sm" href="#/practice">← 연습할 것</a>${empty('트래킹 항목을 찾을 수 없어요.')}`;
+  const days = doneDays(t);
+  const months = [...new Set([ymdOf().slice(0, 7), ...days.map((k) => k.slice(0, 7))])].sort().reverse();
+  const m = q.get('m') || months[0];
+  const y = +m.slice(0, 4), mo = +m.slice(5, 7) - 1;
+  const first = new Date(y, mo, 1), last = new Date(y, mo + 1, 0).getDate();
+  const lead = (first.getDay() + 6) % 7; // 월요일 시작
+  const set = new Set(days), today = ymdOf();
+  const inMonth = days.filter((k) => k.startsWith(m));
+  const cells = [...Array(lead).fill('<span></span>'), ...Array.from({ length: last }, (_, i) => {
+    const k = `${m}-${String(i + 1).padStart(2, '0')}`;
+    return `<span class="cal-day ${set.has(k) ? 'on' : ''} ${k === today ? 'today' : ''}">${i + 1}</span>`;
+  })].join('');
+  return `
+    <a class="btn ghost sm" href="#/practice">← 연습할 것</a>
+    <section class="hero row between" style="margin-top:8px;align-items:flex-start">
+      <div class="grow"><div class="eyebrow">🔁 트래킹 조회</div><h1 style="font-size:20px">${esc(t.text)}</h1>
+        <p class="tiny" style="margin-top:4px">전체 ${days.length}일 실행 · 시작 ${fmtShort(t.createdAt)}</p></div>
+      <select class="month-select" data-act-change="trackMonth" data-id="${esc(id)}">${months.map((k) => `<option value="${k}" ${k === m ? 'selected' : ''}>${ymLabel(k)}</option>`).join('')}</select>
+    </section>
+    <div class="card">
+      <div class="row between"><b>${+m.slice(5)}월 · ${inMonth.length}일 실행</b><span class="tiny">빗금 = 실행한 날</span></div>
+      <div class="cal-grid">${['월', '화', '수', '목', '금', '토', '일'].map((w) => `<b>${w}</b>`).join('')}${cells}</div>
+    </div>
+    <div class="section-title">실행한 날짜</div>
+    <div class="card">${inMonth.length ? `<div class="day-chips">${inMonth.slice().reverse().map((k) => `<span class="chip">${fmtShort(ymdTime(k))}</span>`).join('')}</div>` : '<span class="tiny">이 달에는 실행 기록이 없어요.</span>'}</div>`;
+}
+function viewTrackEdit(id) {
+  const isNew = id === 'new';
+  const t = isNew ? {} : state.db.trackers?.[id];
+  if (!t || t.deleted) return `<a class="btn ghost sm" href="#/practice">← 연습할 것</a>${empty('트래킹 항목을 찾을 수 없어요.')}`;
+  return `
+    <a class="btn ghost sm" href="#/practice">← 연습할 것</a>
+    <section class="hero" style="margin-top:8px"><h1>🔁 ${isNew ? '트래킹 연습 추가' : '트래킹 연습 수정'}</h1>
+      <p class="muted small">매일 체크하는 연습이에요. 완료하면 그날은 빗금 처리되고, 다음 날 다시 미완료로 돌아와요. 실행한 날짜는 📅 조회에서 볼 수 있어요.</p></section>
+    <form data-form="track" data-id="${esc(id)}">
+      <label class="field"><span>연습 내용</span><textarea name="text" rows="2" placeholder="예) 아이솔레이션 10분">${esc(t.text)}</textarea></label>
+      <div class="row wrap" style="margin-top:10px">
+        <button class="btn primary" type="submit">저장</button>
+        ${isNew ? '' : `<button class="btn danger" type="button" data-act="deleteTrack" data-id="${esc(id)}">삭제</button>`}
+      </div>
+    </form>`;
+}
 function viewPractice(q) {
   const g = q.get('g') || '', term = (q.get('q') || '').trim().toLowerCase();
   const t0 = startOfDay(Date.now());
@@ -1249,6 +1331,7 @@ function viewPractice(q) {
   const fr = ordered(list.filter((e) => e.free), 'practiceFree');
   const freeSorted = [...fr.filter((e) => !e.done), ...fr.filter((e) => e.done)];
   const showAll = q.get('all') === '1';
+  const tracks = ordered(trackers().filter((t) => !term || t.text.toLowerCase().includes(term)), 'tracks');
   const plan = list.filter((e) => !e.free);
   // 다가오는 수업: 날짜순, 같은 날은 시간순 (다 한 건 그날 안에서 뒤로)
   const upcoming = plan.filter((e) => !e.scheduled || e.start >= t0)
@@ -1276,6 +1359,8 @@ function viewPractice(q) {
       <a class="btn primary sm" href="#/drill/new">+ 연습 추가</a>
     </section>
     ${filterBar('practice', all, g, term, '🔍 연습 내용 검색')}
+    <h2 class="row between"><span>🔁 트래킹 연습</span><a class="btn ghost sm" style="white-space:nowrap" href="#/trackedit/new">+ 트래킹</a></h2>
+    ${tracks.length ? `<div class="cards free-list" data-sortable="tracks">${tracks.map(trackRow).join('')}</div>` : '<p class="tiny">매일·매달 꾸준히 확인하고 싶은 연습을 추가해 보세요.</p>'}
     ${freeSorted.length ? `
       <h2>📌 직접 추가한 연습 <span class="tiny" style="font-weight:600">${freeSorted.length > 3 && !showAll ? `상위 3개 / 전체 ${freeSorted.length}개` : `${freeSorted.length}개`}</span></h2>
       <div class="cards free-list ${showAll ? '' : 'top3'}" data-sortable="practiceFree">${freeSorted.map((e) => practiceCard(e, { sortable: true })).join('')}</div>
@@ -1391,7 +1476,7 @@ function route() {
   const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
   return { parts, q: new URLSearchParams(qs || '') };
 }
-const isEditor = (parts) => ['log', 'plan', 'contacts', 'org', 'idea', 'drill'].includes(parts[0]) && parts[1];
+const isEditor = (parts) => ['log', 'plan', 'contacts', 'org', 'idea', 'drill', 'trackedit'].includes(parts[0]) && parts[1];
 let lastRouteKey = '';
 function render({ soft = false } = {}) {
   const { parts, q } = route();
@@ -1401,7 +1486,7 @@ function render({ soft = false } = {}) {
   lastRouteKey = key;
   const app = $('#app');
   const top = parts[0] || 'today';
-  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ log: 'today', session: 'today', org: 'contacts', idea: 'ideas', drill: 'practice' }[top] || top)));
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ log: 'today', session: 'today', org: 'contacts', idea: 'ideas', drill: 'practice', track: 'practice', trackedit: 'practice' }[top] || top)));
   $('#nav').hidden = state.mode === 'none';
   $('#settingsFab').hidden = state.mode === 'none';
   if (state.mode === 'none') { app.innerHTML = viewWelcome(); return; }
@@ -1415,6 +1500,8 @@ function render({ soft = false } = {}) {
     practice: () => viewPractice(q),
     idea: () => viewIdeaEdit(parts[1]),
     drill: () => viewDrillEdit(parts[1]),
+    track: () => viewTrack(parts[1], q),
+    trackedit: () => viewTrackEdit(parts[1]),
     contacts: () => (parts[1] ? viewContactEdit(parts[1]) : viewContacts(q)),
     org: () => viewOrgNote(parts[1]),
     session: () => viewSession(parts[1]),
@@ -1540,10 +1627,16 @@ const actions = {
     state.db.ideas[el.dataset.id] = { ...state.db.ideas[el.dataset.id], deleted: true, updatedAt: Date.now() };
     saveDb(); toast('삭제했어요'); location.hash = '#/ideas';
   },
+  deleteTrack: (el) => {
+    if (!confirm('이 트래킹 연습을 삭제할까요? 쌓인 실행 기록도 함께 사라져요.')) return;
+    state.db.trackers[el.dataset.id] = { ...state.db.trackers[el.dataset.id], deleted: true, updatedAt: Date.now() };
+    saveDb(); toast('삭제했어요'); location.hash = '#/practice';
+  },
   deleteDrill: (el) => {
     if (!confirm('이 연습을 삭제할까요?')) return;
     state.db.practices[el.dataset.id] = { ...state.db.practices[el.dataset.id], deleted: true, updatedAt: Date.now() };
-    saveDb(); toast('삭제했어요'); location.hash = '#/practice';
+    saveDb(); toast('삭제했어요');
+    if (location.hash.startsWith('#/practice')) render(); else location.hash = '#/practice';
   },
   deleteContact: (el) => {
     if (!confirm('이 관계인 정보를 삭제할까요?')) return;
@@ -1568,10 +1661,10 @@ const actions = {
   },
   exportJson: () => download(`dancelog-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(state.db, null, 2), 'application/json'),
   exportCsv: () => {
-    const cols = ['날짜', '시간', '장르', '수업', '장소', '출석', '수업 내용', '잘된 점', '어려웠던 점', '비즈니스 아이디어', '수업 전 연습', '컨디션', '만족도', '링크', '키워드'];
+    const cols = ['날짜', '시간', '장르', '수업', '장소', '구분', '수업 내용', '잘된 점', '어려웠던 점', '비즈니스 아이디어', '수업 전 연습', '컨디션', '만족도', '링크', '키워드'];
     const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = archiveEntries().sort((a, b) => a.start - b.start).map((e) => [
-      new Date(e.start).toLocaleDateString('ko-KR'), fmtRange(e), e.genre, e.name, e.log.place || e.plan?.place || e.location || '', e.log.attended === false ? '결석' : '출석',
+      new Date(e.start).toLocaleDateString('ko-KR'), fmtRange(e), e.genre, e.name, e.log.place || e.plan?.place || e.location || '', attOf(e.log),
       e.log.learned, e.log.good, e.log.hard, e.log.feedback, e.plan?.tasks || '', e.log.condition, e.log.satisfaction, e.log.links, (e.log.tags || []).join(', '),
     ].map(q).join(','));
     download(`dancelog-${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + [cols.map(q).join(','), ...rows].join('\r\n'), 'text/csv');
@@ -1603,6 +1696,15 @@ document.addEventListener('change', async (e) => {
     el.closest('.note-card')?.classList.toggle('done', el.checked);
     return;
   }
+  if (el.dataset.actChange === 'toggleTrack') {
+    const t = state.db.trackers?.[el.dataset.id]; if (!t) return;
+    const now = Date.now();
+    t.days = { ...(t.days || {}), [ymdOf()]: { v: el.checked, at: now } };
+    t.updatedAt = now; saveDb();
+    setTimeout(() => render({ soft: true }), 150);
+    return;
+  }
+  if (el.dataset.actChange === 'trackMonth') { location.hash = `#/track/${encodeURIComponent(el.dataset.id)}?m=${el.value}`; return; }
   if (el.dataset.actChange === 'tabColorPick') {
     (state.db.tabColors ||= {})[el.dataset.c] = { color: el.value, updatedAt: Date.now() };
     state.paletteOpen = true; saveDb(); render();
@@ -1659,7 +1761,8 @@ document.addEventListener('change', async (e) => {
 function formSessionLog(fd, s) {
   const plan = rec(s.id).plan;
   return {
-    attended: !fd.get('absent'),
+    att: ATT.includes(fd.get('att')) ? fd.get('att') : '출강',
+    attended: fd.get('att') !== '휴강',
     place: String(fd.get('place') || '').trim(),
     learned: fd.get('learned').trim(),
     good: fd.get('good').trim(),
@@ -1738,6 +1841,15 @@ const forms = {
     state.db.ideas ||= {};
     state.db.ideas[id] = { ...(state.db.ideas[id] || { createdAt: now }), text, updatedAt: now };
     saveDb(); toast('아이디어를 저장했어요'); location.hash = '#/ideas';
+  },
+  track(f) {
+    const text = String(new FormData(f).get('text') || '').trim();
+    if (!text) return toast('내용을 입력해주세요', 'err');
+    let id = f.dataset.id; const now = Date.now();
+    if (id === 'new') id = 't' + now.toString(36) + Math.random().toString(36).slice(2, 6);
+    const cur = state.db.trackers?.[id] || { createdAt: now, days: {} };
+    (state.db.trackers ||= {})[id] = { ...cur, text, updatedAt: now };
+    saveDb(); toast('트래킹 연습을 저장했어요'); location.hash = '#/practice';
   },
   drill(f) {
     const fd = new FormData(f);
