@@ -228,7 +228,7 @@ function processEvents(raw) {
 let saveTimer;
 function saveDb() {
   LS.set('db', state.db);
-  if (state.mode === 'google') {
+  if (state.mode === 'google' && !state.offline) {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => syncDrive(), 1200);
   }
@@ -317,6 +317,7 @@ async function syncDrive({ quiet = true } = {}) {
       if (!state.account) {
         const a = await gfetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)').catch(() => null);
         state.account = a?.user?.emailAddress || null;
+        if (state.account) LS.set('account', state.account);
       }
       ensureLocalSettings();
       const remote = await pullDrive();
@@ -363,6 +364,7 @@ async function requestToken(prompt = '') {
   tokenClient ||= google.accounts.oauth2.initTokenClient({
     client_id: CFG.GOOGLE_CLIENT_ID,
     scope: SCOPES,
+    login_hint: LS.get('account', '') || undefined,
     callback: (resp) => {
       const ws = tokenWaiters.splice(0);
       if (resp.error) return ws.forEach((w) => w.rej(new Error(resp.error_description || resp.error)));
@@ -378,11 +380,14 @@ async function requestToken(prompt = '') {
   });
   return new Promise((res, rej) => {
     tokenWaiters.push({ res, rej });
-    tokenClient.requestAccessToken({ prompt });
+    const hint = LS.get('account', '');
+    tokenClient.requestAccessToken(hint ? { prompt, login_hint: hint } : { prompt });
   });
 }
 async function ensureToken() {
   if (state.token && state.token.exp > Date.now()) return state.token.access_token;
+  // 사용자가 누르지 않았는데 로그인 창을 띄우면 막히거나 화면을 가로채므로, 저장된 데이터로 계속 사용
+  if (navigator.userActivation && !navigator.userActivation.isActive) { state.offline = true; throw new Error('로그인이 만료돼 저장된 일정으로 보여주고 있어요.'); }
   return requestToken('');
 }
 async function gfetch(url, opts = {}, retry = true) {
@@ -554,12 +559,13 @@ function seedDemoLogs() {
 
 /* ───────────── refresh loop ───────────── */
 async function refresh({ quiet = false } = {}) {
-  if (state.mode === 'none' || state.loading) return;
+  if (state.mode === 'none' || state.loading || state.offline) return;
   state.loading = true;
   if (!quiet) renderSyncIndicator();
   try {
     if (state.mode === 'google') await syncDrive();
     const raw = state.mode === 'demo' ? demoEvents() : await fetchGoogleEvents();
+    if (state.mode === 'google') { try { LS.set('events', raw); } catch {} }
     processEvents(raw);
     if (state.mode === 'demo') seedDemoLogs();
     if (state.mode === 'google' && state.settings.reminderEvents) {
@@ -570,6 +576,7 @@ async function refresh({ quiet = false } = {}) {
     state.lastSync = Date.now();
   } catch (e) {
     console.error(e);
+    if (state.offline) { state.loading = false; render({ soft: true }); return; }
     state.error = e.message;
     if (!quiet) toast('캘린더를 불러오지 못했어요: ' + e.message, 'err');
   } finally {
@@ -777,7 +784,7 @@ function viewToday() {
       <div><div class="eyebrow">오늘의 수업</div><h1 class="today-date">${fmtLong(now)}</h1></div>
       <button class="btn ghost sm" data-act="refresh" id="syncBtn">${state.loading ? '<span class="spinner"></span>' : '↻'} 새로고침</button>
     </section>
-    ${state.error ? `<div class="card warn small">⚠️ ${esc(state.error)} <button class="btn sm" data-act="reconnect">다시 연결</button></div>` : ''}
+    ${state.offline ? `<div class="card small offline-note">📴 저장된 일정으로 보는 중이에요. 기록은 이 기기에 저장되고, 연결하면 자동으로 동기화돼요. <button class="btn sm" data-act="reconnect">동기화</button></div>` : state.error ? `<div class="card warn small">⚠️ ${esc(state.error)} <button class="btn sm" data-act="reconnect">다시 연결</button></div>` : ''}
     ${state.mode === 'demo' ? `<div class="card accent small">데모 모드예요. 실제 캘린더와 연결하려면 <a href="#/settings">설정</a>에서 Google 계정을 연결하세요.</div>` : ''}
     ${section('today', '오늘', on(0), '오늘은 수업이 없어요 🛋️')}
     ${section('tomorrow', '내일', on(1), '내일은 수업이 없어요')}
@@ -1072,6 +1079,9 @@ function viewSession(id) {
     </div>`;
 }
 
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (location.hash.startsWith('#/settings')) render(); });
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 function viewSettings() {
   const s = state.settings;
   const notifPerm = 'Notification' in window ? Notification.permission : 'unsupported';
@@ -1081,6 +1091,10 @@ function viewSettings() {
   return `
     <section class="hero"><h1>설정</h1></section>
 
+    ${!isStandalone() ? `<div class="section-title">📲 앱으로 설치</div>
+    <div class="card small">홈 화면에 앱으로 설치하면 최근 앱 목록에 남고, 화면 캡처도 되고, 주소창 없이 바로 열려요.
+      ${installEvt ? `<div style="margin-top:8px"><button class="btn sm primary" data-act="install">앱으로 설치</button></div>` : `<div class="tiny" style="margin-top:6px">Chrome 메뉴(⋮) → <b>홈 화면에 추가</b> → <b>설치</b>. iPhone은 Safari 공유 → 홈 화면에 추가.</div>`}
+    </div>` : ''}
     <div class="section-title">🔗 Google 계정</div>
     <div class="card">
       ${isG ? `<p>✅ Google 캘린더에 연결됨${state.account ? ` <span class="tiny">· ${esc(state.account)}</span>` : ''}</p>
@@ -1599,7 +1613,8 @@ const actions = {
     state.paletteOpen = true; saveDb(); render();
   },
   connect: connectGoogle,
-  reconnect: async () => { try { await requestToken(''); state.error = null; await syncDrive(); await refresh(); } catch (e) { toast(e.message, 'err'); } },
+  install: async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; render(); },
+  reconnect: async () => { try { await requestToken(''); state.error = null; state.offline = false; await syncDrive(); await refresh(); } catch (e) { toast(e.message, 'err'); } },
   demo: () => { state.mode = 'demo'; LS.set('mode', 'demo'); LS.set('wasDemo', true); location.hash = '#/today'; refresh(); },
   exitDemo: () => {
     if (!confirm('데모를 종료하고 데모 기록을 지울까요?')) return;
@@ -1614,7 +1629,7 @@ const actions = {
     ['mode', 'token'].forEach(LS.del);
     location.hash = ''; render();
   },
-  refresh: () => refresh(),
+  refresh: () => (state.offline ? actions.reconnect() : refresh()),
   syncNow: async () => { await refresh(); toast(state.driveOk === false ? '동기화 실패: ' + state.driveError : '동기화했어요'); },
   regrant: async () => {
     try { await requestToken('consent'); state.driveOk = null; await refresh(); render({ soft: true }); }
@@ -1904,12 +1919,14 @@ setInterval(() => document.visibilityState === 'visible' && refresh({ quiet: tru
   render();
   if (state.mode === 'demo') return refresh();
   if (state.mode === 'google') {
+    // 저장해 둔 일정으로 즉시 표시 (로그인 없이 바로 보기·기록 가능)
+    const cached = LS.get('events', null);
+    if (cached) { try { processEvents(cached); render(); } catch {} }
     if (!state.token || state.token.exp < Date.now()) {
-      // 토큰 만료: 사용자 동작 없이 팝업이 막힐 수 있어, 캐시된 기록으로 먼저 보여주고 재연결 버튼 제공
-      state.error = 'Google 로그인이 만료됐어요. 다시 연결해주세요.';
-      state.lastSync = 1;
+      // 토큰 만료: 로그인 창을 띄우지 않고 저장된 일정으로 계속 사용, [동기화]를 누르면 연결
+      state.offline = true; state.lastSync = Date.now();
       render();
-      try { await requestToken(''); state.error = null; } catch { render(); return; }
+      return;
     }
     fetchCalendars().catch(() => {});
     refresh(); // 캘린더 + Drive 기록 동기화
