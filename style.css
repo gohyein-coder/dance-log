@@ -684,3 +684,9 @@ button.row-edit { background: none; border: 0; cursor: pointer; font-size: 14px;
 .binder.on-cover .binder-tab.home { display: none; }
 @media (min-width: 900px) { .binder.on-cover .cover-face { height: calc(100dvh - 140px); } }
 @media (min-width: 900px) { .binder.on-cover { grid-template-columns: minmax(0, 620px) auto; justify-content: center; } }
+
+/* 바인더 타공 제거 (모든 페이지) — 여백선만 남기고 왼쪽 여백 축소 */
+.main::before { display: none !important; }
+.main { padding-left: 24px; }
+.main::after { left: 14px; }
+@media (min-width: 900px) { .main { padding-left: 40px; } .main::after { left: 22px; } }
