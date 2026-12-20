@@ -269,6 +269,9 @@ function mergeDb(a, b) {
     for (const [k, v] of Object.entries(t.days || {})) if (!days[k] || (v?.at || 0) > (days[k]?.at || 0)) days[k] = v;
     out.trackers[id] = { ...base, days, updatedAt: Math.max(t.updatedAt || 0, c.updatedAt || 0) };
   }
+  // 수업료 (수업별 최신 값)
+  out.fees = { ...(a.fees || {}) };
+  for (const [k, f] of Object.entries(b.fees || {})) if (!out.fees[k] || (f.updatedAt || 0) > (out.fees[k].updatedAt || 0)) out.fees[k] = f;
   // 기록철 표지(꾸밈) · 인덱스 색
   const ca = a.cover, cb = b.cover;
   out.cover = !ca ? cb : !cb ? ca : (cb.updatedAt || 0) > (ca.updatedAt || 0) ? cb : ca;
@@ -983,6 +986,47 @@ function binderGenres(list) {
   if (etc.length) out.etc = { key: 'g:__etc', name: '기타', genre: '기타', items: etc.sort((x, y) => y.start - x.start) };
   return out;
 }
+/* ── 💰 수업료 → 월 수입: 수업별 1회 수업료 × 그 달 수업 횟수 (휴강 제외) ── */
+function paySessions() {
+  const m = new Map();
+  for (const [id, r] of Object.entries(state.db.records)) if (r.meta?.classKey) m.set(id, { id, ...r.meta, log: r.log || null });
+  for (const l of state.lessons) m.set(l.id, { ...(m.get(l.id) || {}), ...metaOf(l), id: l.id, log: rec(l.id).log || null });
+  return [...m.values()];
+}
+const won = (n) => '₩' + Math.round(n).toLocaleString('ko-KR');
+function viewPay(q) {
+  const all = paySessions(), now = Date.now();
+  const months = [...new Set([ymKey(now), ...all.map((e) => ymKey(e.start))])].sort().reverse();
+  const m = q.get('m') || ymKey(now);
+  const inMonth = all.filter((e) => ymKey(e.start) === m);
+  const classes = new Map();
+  for (const e of all) if (!classes.has(e.classKey)) classes.set(e.classKey, { key: e.classKey, name: e.name || e.title || e.classKey, genre: e.genre });
+  const rows = [...classes.values()].map((c) => {
+    const ss = inMonth.filter((e) => e.classKey === c.key);
+    const n = { 출강: 0, 보강: 0, 대강: 0, 휴강: 0, 예정: 0 };
+    for (const e of ss) { if (e.start > now && !e.log) n.예정++; else n[attOf(e.log)]++; }
+    const fee = +state.db.fees?.[c.key]?.fee || 0;
+    const done = n.출강 + n.보강 + n.대강;
+    return { ...c, n, fee, done, sum: fee * done, plan: fee * n.예정, has: ss.length > 0 };
+  }).sort((a, b) => b.has - a.has || a.name.localeCompare(b.name, 'ko'));
+  const tot = rows.reduce((t, r) => ({ done: t.done + r.sum, plan: t.plan + r.plan, cnt: t.cnt + r.done }), { done: 0, plan: 0, cnt: 0 });
+  const row = (r) => `<div class="pay-row ${r.has ? '' : 'idle'}">
+      <div class="pay-name"><b class="ellipsis">${esc(r.name)}</b>
+        <span class="tiny">${r.has ? ['출강', '보강', '대강', '휴강', '예정'].filter((k) => r.n[k]).map((k) => `${k} ${r.n[k]}`).join(' · ') : '이 달 수업 없음'}</span></div>
+      <label class="pay-fee"><span>₩</span><input type="text" inputmode="numeric" data-act-change="fee" data-k="${esc(r.key)}" value="${r.fee ? r.fee.toLocaleString('ko-KR') : ''}" placeholder="수업료"></label>
+      <div class="pay-sum">${r.fee && r.has ? won(r.sum) : '–'}${r.fee && r.plan ? `<span class="tiny">+예정 ${won(r.plan)}</span>` : ''}</div>
+    </div>`;
+  return `
+    <section class="hero row between page-head">
+      <h1>💰 월 수입</h1>
+      <select class="month-select" data-act-change="payMonth">${months.map((k) => `<option value="${k}" ${k === m ? 'selected' : ''}>${ymLabel(k)}</option>`).join('')}</select>
+    </section>
+    <div class="card pay-total">
+      <div><span class="tiny">진행한 수업 ${tot.cnt}회</span><b>${won(tot.done)}</b></div>
+      ${tot.plan ? `<div><span class="tiny">예정 포함</span><b>${won(tot.done + tot.plan)}</b></div>` : ''}
+    </div>
+    <div class="card pay-list">${rows.map(row).join('') || '<span class="tiny">수업이 없어요.</span>'}</div>`;
+}
 function viewArchive(q) {
   const ck = q.get('c') || '';
   const term = (q.get('q') || '').trim().toLowerCase();
@@ -1037,6 +1081,7 @@ function viewArchive(q) {
       <h1>기록 보관함</h1>
       <div class="row" style="gap:6px">
         <a class="icon-btn" href="#/archive?${new URLSearchParams({ ...(ck ? { c: ck } : {}), ...(showSearch ? {} : { s: '1' }) })}" aria-label="검색">🔍</a>
+        <a class="icon-btn" href="#/pay" aria-label="월 수입">💰</a>
         <button class="btn sm" data-act="exportCsv">CSV</button><button class="btn sm" data-act="exportJson">백업</button>
       </div>
     </section>
@@ -1502,11 +1547,11 @@ function render({ soft = false } = {}) {
   const { parts, q } = route();
   const key = location.hash;
   // 백그라운드 새로고침 때 작성 중인 폼을 지우지 않도록
-  if (soft && key === lastRouteKey && ((isEditor(parts) && document.querySelector('#app form')) || state.dragging || document.activeElement?.matches?.('[data-cover-text]'))) { updateBadge(); return; }
+  if (soft && key === lastRouteKey && ((isEditor(parts) && document.querySelector('#app form')) || state.dragging || document.activeElement?.matches?.('[data-cover-text], [data-act-change=fee]'))) { updateBadge(); return; }
   lastRouteKey = key;
   const app = $('#app');
   const top = parts[0] || 'today';
-  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ log: 'today', session: 'today', org: 'contacts', idea: 'ideas', drill: 'practice', track: 'practice', trackedit: 'practice' }[top] || top)));
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ log: 'today', session: 'today', org: 'contacts', pay: 'archive', idea: 'ideas', drill: 'practice', track: 'practice', trackedit: 'practice' }[top] || top)));
   $('#nav').hidden = state.mode === 'none';
   $('#settingsFab').hidden = state.mode === 'none';
   if (state.mode === 'none') { app.innerHTML = viewWelcome(); return; }
@@ -1516,6 +1561,7 @@ function render({ soft = false } = {}) {
     log: () => viewLog(parts[1], q),
     plan: () => (parts[1] ? viewPlanEdit(parts[1], q) : viewPlanList()),
     archive: () => viewArchive(q),
+    pay: () => viewPay(q),
     ideas: () => viewIdeas(q),
     practice: () => viewPractice(q),
     idea: () => viewIdeaEdit(parts[1]),
@@ -1730,6 +1776,13 @@ document.addEventListener('change', async (e) => {
   if (el.dataset.actChange === 'tabColorPick') {
     (state.db.tabColors ||= {})[el.dataset.c] = { color: el.value, updatedAt: Date.now() };
     state.paletteOpen = true; saveDb(); render();
+    return;
+  }
+  if (el.dataset.actChange === 'payMonth') { location.hash = '#/pay?m=' + el.value; return; }
+  if (el.dataset.actChange === 'fee') {
+    const v = +String(el.value).replace(/[^0-9]/g, '') || 0;
+    (state.db.fees ||= {})[el.dataset.k] = { fee: v, updatedAt: Date.now() };
+    saveDb(); render({ soft: true });
     return;
   }
   if (el.dataset.actChange === 'archiveMonth') {
