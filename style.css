@@ -892,3 +892,24 @@ h2.band small { font-family: inherit; font-size: 13px; font-weight: 600; }
 .pay-fee input { padding: 6px 8px; font-size: 15px; text-align: right; font-family: inherit; }
 .pay-sum { text-align: right; font-weight: 700; display: flex; flex-direction: column; font-size: 14px; }
 .pay-sum .tiny { font-weight: 500; }
+
+/* 인덱스 탭: 1열·2열 같은 굵기로 더 얇게 */
+.binder, .binder.on-cover { grid-template-columns: minmax(0, 1fr) calc(var(--tab-cols, 1) * 26px + (var(--tab-cols, 1) - 1) * 2px); }
+@media (min-width: 900px) { .binder, .binder.on-cover { grid-template-columns: minmax(0, 680px) calc(var(--tab-cols, 1) * 26px + (var(--tab-cols, 1) - 1) * 2px); } }
+.binder .binder-tabs, .binder.on-cover .binder-tabs { margin-left: 0; }
+.binder .tab-grid, .binder.on-cover .tab-grid { grid-auto-columns: 26px; column-gap: 2px; }
+.binder .binder-tab, .binder .binder-tab.home, .binder.on-cover .binder-tab, .binder.on-cover .binder-tab.home {
+  width: 26px; padding: 8px 0; font-size: 12px; justify-content: center;
+  box-shadow: 1px 1px 3px rgba(0,0,0,.22), inset 3px 0 4px -3px rgba(0,0,0,.35);
+}
+.binder .binder-tab.on { border-right-width: 3px; }
+
+/* 메모패드: 디자인은 그대로, 글은 왼쪽 끝까지 */
+.binder-page:not(.cover) { padding: 32px 10px 22px 10px !important; }
+/* 더보기 상자 글자 조금 작게 */
+.brief-more { font-size: 13px; }
+.brief-more .kv dt { font-size: 11.5px; }
+.brief-more .kv dd { font-size: 13px; line-height: 1.55; }
+.brief-more .tiny { font-size: 11.5px; }
+.brief-more .small, .brief-more .row.small { font-size: 12.5px; }
+.binder-page:not(.cover) .brief-more { padding: 10px 10px 8px; }
