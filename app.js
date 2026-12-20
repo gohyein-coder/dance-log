@@ -986,12 +986,10 @@ function viewArchive(q) {
   if (!cur) {
     // 표지: 수첩 겉면처럼 한 문장 (가운데, 위에서 1/3 지점)
     const cv = state.db.cover || {};
-    const todays = all.filter((e) => dayDiff(e.start) === 0).sort((x, y) => x.start - y.start);
     page = `<div class="cover-face">
         <textarea class="cover-line hand" data-cover-text rows="2" maxlength="80" placeholder="눌러서 한 문장을 적어보세요">${esc(cv.text || '')}</textarea>
         <div class="cover-label">DANCE LOG</div>
-      </div>
-      ${todays.length ? `<div class="cover-today"><div class="section-title">오늘 쓴 기록</div>${todays.map((e) => archiveRecord(e, { withName: true })).join('')}</div>` : ''}`;
+      </div>`;
   } else {
     const months = [...new Set(cur.items.map((e) => ymKey(e.start)))];
     const m = q.get('m') || months[0] || 'all';
@@ -1027,7 +1025,7 @@ function viewArchive(q) {
       </div>
     </section>
     ${showSearch ? `<form data-form="search" style="margin:8px 0 10px"><input type="search" name="q" value="${esc(term)}" placeholder="🔍 수업 내용, 아이디어, 장소, 키워드 검색" data-c="${esc(ck)}"></form>` : ''}
-    <div class="binder" style="--tab-cols:${cols}">
+    <div class="binder ${cur ? '' : 'on-cover'}" style="--tab-cols:${cols}">
       <div class="binder-page ${cur ? '' : 'cover'}" style="${cur ? tabVars(cur.key, cur.genre) : ''}">${page}</div>
       <nav class="binder-tabs">
         <div class="tab-grid" style="--rows:${rows}">

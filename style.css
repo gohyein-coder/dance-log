@@ -668,3 +668,19 @@ button.row-edit { background: none; border: 0; cursor: pointer; font-size: 14px;
   font-weight: normal;
   font-display: swap;
 }
+
+/* 표지: 오늘 기록 없이 수첩이 화면을 채우고, 인덱스는 수첩 옆에 꽂힌 북마크처럼 */
+.binder.on-cover .binder-page { padding: 0; position: relative; z-index: 2; }
+.binder.on-cover .cover-face {
+  height: calc(100dvh - 190px); min-height: 380px; max-height: none;
+  border-radius: 6px 14px 14px 6px;
+}
+.binder.on-cover .binder-tabs { margin-left: -8px; padding-top: 22px; z-index: 1; }
+.binder.on-cover .binder-tab, .binder.on-cover .binder-tab.home {
+  padding-left: 8px; width: 36px; border-radius: 0 6px 6px 0;
+  box-shadow: 2px 2px 4px rgba(0,0,0,.22), inset 4px 0 6px -3px rgba(0,0,0,.35);
+}
+.binder.on-cover .tab-grid { grid-auto-columns: 36px; }
+.binder.on-cover .binder-tab.home { display: none; }
+@media (min-width: 900px) { .binder.on-cover .cover-face { height: calc(100dvh - 140px); } }
+@media (min-width: 900px) { .binder.on-cover { grid-template-columns: minmax(0, 620px) auto; justify-content: center; } }
