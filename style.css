@@ -761,3 +761,68 @@ button.row-edit { background: none; border: 0; cursor: pointer; font-size: 14px;
 .binder.on-cover .cover-face { flex: 1; height: auto; min-height: max(380px, calc(100dvh - 190px)); }
 .binder.on-cover .binder-tabs { padding-bottom: 24px; }
 .card.postit { color-scheme: light; }
+
+/* ── 포스트잇: 우측 하단이 말려 올라온 모양 ── */
+.cards, .session-grid, .free-list, #app > section, #app { isolation: isolate; }
+.card.postit {
+  background:
+    linear-gradient(rgba(0,0,0,.05), transparent 16px),                                   /* 위쪽 접착부 */
+    linear-gradient(315deg, rgba(255,255,255,.65) 0, rgba(255,255,255,.15) 7%, transparent 13%), /* 말려 올라온 끝이 빛을 받음 */
+    linear-gradient(315deg, transparent 12%, rgba(60,40,10,.10) 15%, transparent 24%),     /* 말린 부분의 접힌 그늘 */
+    var(--pi, #fff1a6) !important;
+  border-radius: 2px 2px 34px 2px / 2px 2px 12px 2px !important;
+  box-shadow: 0 1px 1px rgba(0,0,0,.08), 0 3px 6px -3px rgba(0,0,0,.2) !important;
+}
+.card.postit::before { content: none; }
+.card.postit::after { /* 들린 모서리 아래 그림자 */
+  content: ""; position: absolute; z-index: -1; right: 10px; bottom: 9px; width: 46%; height: 22px;
+  border-radius: 50%; box-shadow: 8px 12px 14px rgba(0,0,0,.38);
+  transform: rotate(4deg) skewX(-12deg); pointer-events: none;
+}
+.card.postit.track-row.hatched {
+  background:
+    repeating-linear-gradient(-45deg, rgba(180, 35, 44, .18) 0 2px, transparent 2px 9px),
+    linear-gradient(315deg, rgba(255,255,255,.65) 0, rgba(255,255,255,.15) 7%, transparent 13%),
+    linear-gradient(315deg, transparent 12%, rgba(60,40,10,.10) 15%, transparent 24%),
+    var(--pi, #fff1a6) !important;
+}
+/* 오늘 수업: 빨간 테이프는 위쪽(::before)으로 */
+.session.postit.band-today { box-shadow: 0 0 0 2px #b4232c, 0 3px 6px -3px rgba(0,0,0,.25) !important; }
+.session.postit.band-today::before {
+  content: ""; position: absolute; top: -7px; left: 50%; width: 64px; height: 16px; transform: translateX(-50%) rotate(-2deg);
+  background: rgba(180, 35, 44, .55); box-shadow: 0 1px 2px rgba(0,0,0,.15);
+}
+.session.postit.band-today::after { content: ""; top: auto; left: auto; background: none; width: 46%; height: 22px; transform: rotate(4deg) skewX(-12deg); }
+
+/* ── 오늘·내일·모레 제목 = 미색 마스킹 테이프 위에 쓴 글씨 ── */
+h2.band {
+  width: fit-content; min-width: 50%; max-width: 100%;
+  justify-content: space-between; gap: 14px;
+  padding: 7px 22px 6px; margin: 26px 0 12px -4px;
+  background:
+    repeating-linear-gradient(90deg, rgba(120, 100, 60, .05) 0 1px, transparent 1px 5px),
+    linear-gradient(rgba(255,255,255,.25), rgba(0,0,0,.03)),
+    rgba(243, 233, 205, .92) !important;
+  color: #2b2620 !important; border-radius: 0; box-shadow: none !important;
+  clip-path: polygon(0 0, 100% 0, 98.4% 18%, 100% 36%, 98.2% 54%, 100% 72%, 98.5% 88%, 100% 100%, 0 100%, 1.6% 84%, 0 66%, 1.8% 48%, 0 30%, 1.5% 14%);
+  transform: rotate(-.8deg);
+  font-family: var(--hand); font-weight: 400; font-size: 21px; line-height: 1.25;
+}
+h2.band small { font-family: var(--hand); font-size: 16px; font-weight: 400; color: #4a4239; opacity: 1; }
+h2.band.band-today { transform: rotate(.6deg); }
+h2.band.band-tomorrow { transform: rotate(-1.2deg); }
+@media (prefers-color-scheme: dark) {
+  h2.band { background: repeating-linear-gradient(90deg, rgba(120, 100, 60, .06) 0 1px, transparent 1px 5px), rgba(226, 214, 184, .88) !important; }
+}
+@media (prefers-color-scheme: dark) {
+  .card.postit { filter: none; --pi-dim: rgba(0,0,0,.08); }
+  .card.postit {
+    background:
+      linear-gradient(var(--pi-dim), var(--pi-dim)),
+      linear-gradient(rgba(0,0,0,.05), transparent 16px),
+      linear-gradient(315deg, rgba(255,255,255,.55) 0, rgba(255,255,255,.12) 7%, transparent 13%),
+      linear-gradient(315deg, transparent 12%, rgba(60,40,10,.12) 15%, transparent 24%),
+      var(--pi, #fff1a6) !important;
+  }
+  .card.postit::after { box-shadow: 8px 12px 14px rgba(0,0,0,.7); }
+}
