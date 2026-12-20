@@ -913,3 +913,14 @@ h2.band small { font-family: inherit; font-size: 13px; font-weight: 600; }
 .brief-more .tiny { font-size: 11.5px; }
 .brief-more .small, .brief-more .row.small { font-size: 12.5px; }
 .binder-page:not(.cover) .brief-more { padding: 10px 10px 8px; }
+/* 월 수입: 탭별 2줄 (이름·합계 / 방식·금액) */
+.pay-row { display: block; padding: 12px 0 12px 10px; border-left: 4px solid var(--tc, var(--line)); margin: 6px 0; border-top: 0; }
+.pay-top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.pay-ctl { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.pay-mode { width: auto; padding: 6px 26px 6px 10px; font-size: 13px; }
+.pay-fee { flex: 1; display: flex; align-items: center; gap: 6px; }
+.pay-fee span { white-space: nowrap; }
+.pay-fee input { width: 100%; max-width: 150px; }
+.pay-row.idle .pay-ctl { opacity: 1; }
+.pay-row.idle { opacity: .6; }
+.pay-mode { flex: none; width: 112px !important; }

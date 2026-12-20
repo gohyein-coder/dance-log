@@ -994,38 +994,66 @@ function paySessions() {
   return [...m.values()];
 }
 const won = (n) => '₩' + Math.round(n).toLocaleString('ko-KR');
+// 수입 계산 방식: per(회당 × 횟수) · manual(그 달 금액 직접 입력) · off(제외, 예: 수강)
+const payConf = (key, name) => {
+  const f = state.db.fees?.[key] || {};
+  return { mode: f.mode || (/수강/.test(name) ? 'off' : 'per'), fee: +f.fee || 0, manual: f.manual || {} };
+};
+function setPay(key, patch) {
+  const cur = state.db.fees?.[key] || {};
+  (state.db.fees ||= {})[key] = { ...cur, ...patch, updatedAt: Date.now() };
+  saveDb();
+}
 function viewPay(q) {
   const all = paySessions(), now = Date.now();
   const months = [...new Set([ymKey(now), ...all.map((e) => ymKey(e.start))])].sort().reverse();
   const m = q.get('m') || ymKey(now);
+  // 보관함 인덱스 탭(설정 장르 중 기록이 있는 것)만, 보관함과 같은 순서
+  const tabs = ordered(binderGenres(archiveEntries()), 'binderGenreTabs');
   const inMonth = all.filter((e) => ymKey(e.start) === m);
-  const classes = new Map();
-  for (const e of all) if (!classes.has(e.classKey)) classes.set(e.classKey, { key: e.classKey, name: e.name || e.title || e.classKey, genre: e.genre });
-  const rows = [...classes.values()].map((c) => {
-    const ss = inMonth.filter((e) => e.classKey === c.key);
+  const rows = tabs.map((t) => {
+    const ss = inMonth.filter((e) => tabGenreOf(e) === t.genre);
     const n = { 출강: 0, 보강: 0, 대강: 0, 휴강: 0, 예정: 0 };
     for (const e of ss) { if (e.start > now && !e.log) n.예정++; else n[attOf(e.log)]++; }
-    const fee = +state.db.fees?.[c.key]?.fee || 0;
-    const done = n.출강 + n.보강 + n.대강;
-    return { ...c, n, fee, done, sum: fee * done, plan: fee * n.예정, has: ss.length > 0 };
-  }).sort((a, b) => b.has - a.has || a.name.localeCompare(b.name, 'ko'));
-  const tot = rows.reduce((t, r) => ({ done: t.done + r.sum, plan: t.plan + r.plan, cnt: t.cnt + r.done }), { done: 0, plan: 0, cnt: 0 });
-  const row = (r) => `<div class="pay-row ${r.has ? '' : 'idle'}">
-      <div class="pay-name"><b class="ellipsis">${esc(r.name)}</b>
-        <span class="tiny">${r.has ? ['출강', '보강', '대강', '휴강', '예정'].filter((k) => r.n[k]).map((k) => `${k} ${r.n[k]}`).join(' · ') : '이 달 수업 없음'}</span></div>
-      <label class="pay-fee"><span>₩</span><input type="text" inputmode="numeric" data-act-change="fee" data-k="${esc(r.key)}" value="${r.fee ? r.fee.toLocaleString('ko-KR') : ''}" placeholder="수업료"></label>
-      <div class="pay-sum">${r.fee && r.has ? won(r.sum) : '–'}${r.fee && r.plan ? `<span class="tiny">+예정 ${won(r.plan)}</span>` : ''}</div>
+    const c = payConf(t.key, t.name), done = n.출강 + n.보강 + n.대강;
+    const sum = c.mode === 'per' ? c.fee * done : c.mode === 'manual' ? +c.manual[m] || 0 : 0;
+    const plan = c.mode === 'per' ? c.fee * n.예정 : 0;
+    return { ...t, n, c, done, sum, plan, has: ss.length > 0 };
+  });
+  const tot = rows.reduce((t, r) => ({ done: t.done + r.sum, plan: t.plan + r.plan }), { done: 0, plan: 0 });
+  const fmt = (v) => (v ? Number(v).toLocaleString('ko-KR') : '');
+  const row = (r) => {
+    const k = esc(r.key);
+    const input = r.c.mode === 'per'
+      ? `<label class="pay-fee"><span>₩</span><input type="text" inputmode="numeric" data-act-change="fee" data-k="${k}" value="${fmt(r.c.fee)}" placeholder="0"></label>`
+      : r.c.mode === 'manual'
+        ? `<label class="pay-fee"><span>${+m.slice(5)}월 ₩</span><input type="text" inputmode="numeric" data-act-change="feeManual" data-k="${k}" data-m="${m}" value="${fmt(r.c.manual[m])}" placeholder="0"></label>`
+        : '<span class="tiny">수익에 넣지 않아요</span>';
+    return `<div class="pay-row ${r.c.mode === 'off' ? 'idle' : ''}" style="${tabVars(r.key, r.genre)}">
+      <div class="pay-top">
+        <div class="pay-name"><b class="ellipsis">${esc(r.name)}</b>
+          <span class="tiny">${r.has ? ['출강', '보강', '대강', '휴강', '예정'].filter((x) => r.n[x]).map((x) => `${x} ${r.n[x]}`).join(' · ') : '이 달 수업 없음'}</span></div>
+        <div class="pay-sum">${r.c.mode === 'off' ? '–' : won(r.sum)}${r.plan ? `<span class="tiny">+예정 ${won(r.plan)}</span>` : ''}</div>
+      </div>
+      <div class="pay-ctl">
+        <select class="pay-mode" data-act-change="feeMode" data-k="${k}">
+          <option value="per" ${r.c.mode === 'per' ? 'selected' : ''}>회당</option>
+          <option value="manual" ${r.c.mode === 'manual' ? 'selected' : ''}>직접 입력</option>
+          <option value="off" ${r.c.mode === 'off' ? 'selected' : ''}>제외</option>
+        </select>${input}
+      </div>
     </div>`;
+  };
   return `
     <section class="hero row between page-head">
       <h1>💰 월 수입</h1>
       <select class="month-select" data-act-change="payMonth">${months.map((k) => `<option value="${k}" ${k === m ? 'selected' : ''}>${ymLabel(k)}</option>`).join('')}</select>
     </section>
     <div class="card pay-total">
-      <div><span class="tiny">진행한 수업 ${tot.cnt}회</span><b>${won(tot.done)}</b></div>
+      <div><span class="tiny">지금까지</span><b>${won(tot.done)}</b></div>
       ${tot.plan ? `<div><span class="tiny">예정 포함</span><b>${won(tot.done + tot.plan)}</b></div>` : ''}
     </div>
-    <div class="card pay-list">${rows.map(row).join('') || '<span class="tiny">수업이 없어요.</span>'}</div>`;
+    <div class="card pay-list">${rows.map(row).join('') || '<span class="tiny">보관함에 탭이 생기면 여기에 나와요.</span>'}</div>`;
 }
 function viewArchive(q) {
   const ck = q.get('c') || '';
@@ -1547,7 +1575,7 @@ function render({ soft = false } = {}) {
   const { parts, q } = route();
   const key = location.hash;
   // 백그라운드 새로고침 때 작성 중인 폼을 지우지 않도록
-  if (soft && key === lastRouteKey && ((isEditor(parts) && document.querySelector('#app form')) || state.dragging || document.activeElement?.matches?.('[data-cover-text], [data-act-change=fee]'))) { updateBadge(); return; }
+  if (soft && key === lastRouteKey && ((isEditor(parts) && document.querySelector('#app form')) || state.dragging || document.activeElement?.matches?.('[data-cover-text], [data-act-change=fee], [data-act-change=feeManual]'))) { updateBadge(); return; }
   lastRouteKey = key;
   const app = $('#app');
   const top = parts[0] || 'today';
@@ -1779,10 +1807,12 @@ document.addEventListener('change', async (e) => {
     return;
   }
   if (el.dataset.actChange === 'payMonth') { location.hash = '#/pay?m=' + el.value; return; }
-  if (el.dataset.actChange === 'fee') {
-    const v = +String(el.value).replace(/[^0-9]/g, '') || 0;
-    (state.db.fees ||= {})[el.dataset.k] = { fee: v, updatedAt: Date.now() };
-    saveDb(); render({ soft: true });
+  if (['fee', 'feeManual', 'feeMode'].includes(el.dataset.actChange)) {
+    const k = el.dataset.k, num = () => +String(el.value).replace(/[^0-9]/g, '') || 0;
+    if (el.dataset.actChange === 'fee') setPay(k, { fee: num() });
+    else if (el.dataset.actChange === 'feeMode') setPay(k, { mode: el.value });
+    else setPay(k, { manual: { ...(state.db.fees?.[k]?.manual || {}), [el.dataset.m]: num() } });
+    render({ soft: true });
     return;
   }
   if (el.dataset.actChange === 'archiveMonth') {
