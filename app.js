@@ -1571,6 +1571,7 @@ function route() {
 }
 const isEditor = (parts) => ['log', 'plan', 'contacts', 'org', 'idea', 'drill', 'trackedit'].includes(parts[0]) && parts[1];
 let lastRouteKey = '';
+let lastDraftRoute = '';
 function render({ soft = false } = {}) {
   const { parts, q } = route();
   const key = location.hash;
@@ -1610,6 +1611,8 @@ function render({ soft = false } = {}) {
   }[top] || viewToday;
   const y = soft ? window.scrollY : 0;
   app.innerHTML = v();
+  if (!soft || key !== lastDraftRoute) restoreDrafts(app);
+  lastDraftRoute = key;
   initSortables(); initTabSortable();
   if (!soft) { const af = app.querySelector('[data-autofocus]'); if (af && !af.value) af.focus(); }
   window.scrollTo(0, y);
@@ -1994,8 +1997,61 @@ document.addEventListener('submit', (e) => {
   const f = e.target;
   if (!f.dataset.form || !forms[f.dataset.form]) return;
   e.preventDefault();
+  const dk = draftKey(f);
+  clearTimeout(draftTimer); draftSubmittedAt = Date.now();
   forms[f.dataset.form](f);
+  if (dk) LS.del(dk); // 저장했으면 임시 저장본은 지움
 });
+
+/* ───────────── 쓰다 만 글 임시 저장 (다른 탭에 갔다 와도 그대로) ───────────── */
+const DRAFT_FORMS = ['log', 'plan', 'idea', 'drill', 'track', 'contact', 'orgNote'];
+let draftTimer;
+function draftKey(f) {
+  if (!DRAFT_FORMS.includes(f?.dataset?.form)) return '';
+  return 'draft:' + f.dataset.form + ':' + (f.dataset.id || f.dataset.org || location.hash.split('?')[0]);
+}
+function saveDraft(f) {
+  const k = draftKey(f); if (!k) return;
+  const v = {};
+  for (const el of f.elements) {
+    if (!el.name || el.type === 'submit' || el.type === 'button' || el.type === 'file') continue;
+    if (el.type === 'checkbox') (v[el.name] ||= []).push(...(el.checked ? [el.value] : []));
+    else if (el.type === 'radio') { if (el.checked) v[el.name] = el.value; else v[el.name] ??= null; }
+    else v[el.name] = el.value;
+  }
+  LS.set(k, { v, at: Date.now() });
+}
+function restoreDrafts(root) {
+  let restored = false;
+  root.querySelectorAll('form[data-form]').forEach((f) => {
+    const k = draftKey(f); if (!k) return;
+    const d = LS.get(k, null);
+    if (!d) return;
+    if (Date.now() - (d.at || 0) > 30 * DAY) { LS.del(k); return; }
+    for (const el of f.elements) {
+      if (!el.name || !(el.name in d.v)) continue;
+      const val = d.v[el.name];
+      if (el.type === 'checkbox') el.checked = Array.isArray(val) && val.includes(el.value);
+      else if (el.type === 'radio') el.checked = val === el.value;
+      else if (el.type !== 'file') el.value = val ?? '';
+    }
+    restored = true;
+  });
+  if (restored) toast('쓰던 내용을 불러왔어요');
+}
+const onDraftInput = (e) => {
+  const f = e.target.closest?.('form[data-form]');
+  if (!f || !draftKey(f)) return;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => saveDraft(f), 250);
+};
+document.addEventListener('input', onDraftInput);
+document.addEventListener('change', onDraftInput);
+// 탭을 옮기거나 앱을 내릴 때 바로 저장
+let draftSubmittedAt = 0;
+window.addEventListener('hashchange', () => { clearTimeout(draftTimer); if (Date.now() - draftSubmittedAt > 1500) document.querySelectorAll('#app form[data-form]').forEach(saveDraft); }, true);
+document.addEventListener('pointerdown', (e) => { if (e.target.closest?.('a[href^="#"], [data-nav]')) document.querySelectorAll('#app form[data-form]').forEach(saveDraft); }, true);
+window.addEventListener('pagehide', () => document.querySelectorAll('#app form[data-form]').forEach(saveDraft));
 
 /* ───────────── boot ───────────── */
 window.addEventListener('hashchange', () => render());
