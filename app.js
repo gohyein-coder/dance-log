@@ -26,11 +26,15 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nl2br = (s) => esc(s).replace(/\n/g, '<br>');
 const lines = (s) => String(s || '').split('\n').map((x) => x.trim()).filter(Boolean);
+// ?demo 링크: 구경용. 실제 기록과 완전히 분리된 저장 공간을 쓰고, 항상 데모 데이터로 시작
+const DEMO_LINK = new URLSearchParams(location.search).has('demo');
+const LSP = DEMO_LINK ? 'dldemo.' : 'dl.';
 const LS = {
-  get(k, d) { try { const v = localStorage.getItem('dl.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { localStorage.setItem('dl.' + k, JSON.stringify(v)); },
-  del(k) { localStorage.removeItem('dl.' + k); },
+  get(k, d) { try { const v = localStorage.getItem(LSP + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { localStorage.setItem(LSP + k, JSON.stringify(v)); },
+  del(k) { localStorage.removeItem(LSP + k); },
 };
+if (DEMO_LINK) { localStorage.setItem(LSP + 'mode', '"demo"'); localStorage.setItem(LSP + 'wasDemo', 'true'); }
 const startOfDay = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return +d; };
 const fmtDate = (t, opt = {}) => { const d = new Date(t); return `${d.getMonth() + 1}월 ${d.getDate()}일 ${WD[d.getDay()]}`; };
 const fmtTime = (t) => new Date(t).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -799,7 +803,7 @@ function viewToday() {
       <button class="btn ghost sm" data-act="refresh" id="syncBtn">${state.loading ? '<span class="spinner"></span>' : '↻'} 새로고침</button>
     </section>
     ${state.offline ? `<div class="card small offline-note">📴 저장된 일정으로 보는 중이에요. 기록은 이 기기에 저장되고, 연결하면 자동으로 동기화돼요. <button class="btn sm" data-act="reconnect">동기화</button></div>` : state.error ? `<div class="card warn small">⚠️ ${esc(state.error)} <button class="btn sm" data-act="reconnect">다시 연결</button></div>` : ''}
-    ${state.mode === 'demo' ? `<div class="card accent small">데모 모드예요. 실제 캘린더와 연결하려면 <a href="#/settings">설정</a>에서 Google 계정을 연결하세요.</div>` : ''}
+    ${state.mode === 'demo' ? (DEMO_LINK ? `<div class="card accent small">구경용 데모예요. 직접 쓰려면 <a href="${location.pathname}">이 주소</a>에서 시작하세요.</div>` : `<div class="card accent small">데모 모드예요. 실제 캘린더와 연결하려면 <a href="#/settings">설정</a>에서 Google 계정을 연결하세요.</div>`) : ''}
     ${section('today', '오늘', on(0), '오늘은 수업이 없어요 🛋️')}
     ${section('tomorrow', '내일', on(1), '내일은 수업이 없어요')}
     ${section('dayafter', '모레', on(2), '모레는 수업이 없어요')}
@@ -1698,7 +1702,7 @@ const actions = {
     (state.db.tabColors ||= {})[el.dataset.c] = { color: el.dataset.color, updatedAt: Date.now() };
     state.paletteOpen = true; saveDb(); render();
   },
-  connect: connectGoogle,
+  connect: () => (DEMO_LINK ? (location.href = location.pathname) : connectGoogle()),
   install: async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; render(); },
   reconnect: async () => { try { await requestToken(''); state.error = null; state.offline = false; await syncDrive(); await refresh(); } catch (e) { toast(e.message, 'err'); } },
   demo: () => { state.mode = 'demo'; LS.set('mode', 'demo'); LS.set('wasDemo', true); location.hash = '#/today'; refresh(); },
