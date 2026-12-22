@@ -1001,8 +1001,17 @@ const won = (n) => '₩' + Math.round(n).toLocaleString('ko-KR');
 // 수입 계산 방식: per(회당 × 횟수) · manual(그 달 금액 직접 입력) · off(제외, 예: 수강)
 const payConf = (key, name) => {
   const f = state.db.fees?.[key] || {};
-  return { mode: f.mode || (/수강/.test(name) ? 'off' : 'per'), fee: +f.fee || 0, manual: f.manual || {} };
+  return { mode: f.mode || (/수강/.test(name) ? 'off' : 'per'), fee: +f.fee || 0, manual: f.manual || {}, term: f.term || {} };
 };
+// 분기 정산(문화센터 계절 학기): 봄 3~5 · 여름 6~8 · 가을 9~11 · 겨울 12~2, 학기 끝난 다음 달 입금
+const ymAdd = (ym, n) => { const d = new Date(+ym.slice(0, 4), +ym.slice(5, 7) - 1 + n, 1); return ymKey(d); };
+function termOf(ym) {
+  const y = +ym.slice(0, 4), mo = +ym.slice(5, 7);
+  const [name, sy, first] = mo >= 3 && mo <= 5 ? ['봄', y, 3] : mo >= 6 && mo <= 8 ? ['여름', y, 6] : mo >= 9 && mo <= 11 ? ['가을', y, 9] : ['겨울', mo === 12 ? y : y - 1, 12];
+  const start = `${sy}-${String(first).padStart(2, '0')}`, end = ymAdd(start, 2), pay = ymAdd(start, 3);
+  return { key: `${sy}-${name}`, label: `${String(sy).slice(2)}년 ${name}학기`, range: `${first}~${+end.slice(5)}월`, start, end, pay };
+}
+const termPaidIn = (ym) => { const t = termOf(ymAdd(ym, -1)); return t.pay === ym ? t : null; };
 function setPay(key, patch) {
   const cur = state.db.fees?.[key] || {};
   (state.db.fees ||= {})[key] = { ...cur, ...patch, updatedAt: Date.now() };
@@ -1010,7 +1019,7 @@ function setPay(key, patch) {
 }
 function viewPay(q) {
   const all = paySessions(), now = Date.now();
-  const months = [...new Set([ymKey(now), ...all.map((e) => ymKey(e.start))])].sort().reverse();
+  const months = [...new Set([ymKey(now), ymAdd(ymKey(now), 1), ymAdd(ymKey(now), 2), ymAdd(ymKey(now), 3), ...all.map((e) => ymKey(e.start))])].sort().reverse();
   const m = q.get('m') || ymKey(now);
   // 보관함 인덱스 탭(설정 장르 중 기록이 있는 것)만, 보관함과 같은 순서
   const tabs = ordered(binderGenres(archiveEntries()), 'binderGenreTabs');
@@ -1020,9 +1029,10 @@ function viewPay(q) {
     const n = { 출강: 0, 보강: 0, 대강: 0, 휴강: 0, 예정: 0 };
     for (const e of ss) { if (e.start > now && !e.log) n.예정++; else n[attOf(e.log)]++; }
     const c = payConf(t.key, t.name), done = n.출강 + n.보강 + n.대강;
-    const sum = c.mode === 'per' ? c.fee * done : c.mode === 'manual' ? +c.manual[m] || 0 : 0;
+    const paid = termPaidIn(m), curT = termOf(m), tT = paid || curT; // 입금 달이면 지난 학기, 아니면 지금 학기
+    const sum = c.mode === 'per' ? c.fee * done : c.mode === 'manual' ? +c.manual[m] || 0 : c.mode === 'term' && paid ? +c.term[paid.key] || 0 : 0;
     const plan = c.mode === 'per' ? c.fee * n.예정 : 0;
-    return { ...t, n, c, done, sum, plan, has: ss.length > 0 };
+    return { ...t, n, c, done, sum, plan, has: ss.length > 0, paid, tT };
   });
   const tot = rows.reduce((t, r) => ({ done: t.done + r.sum, plan: t.plan + r.plan }), { done: 0, plan: 0 });
   const fmt = (v) => (v ? Number(v).toLocaleString('ko-KR') : '');
@@ -1032,17 +1042,21 @@ function viewPay(q) {
       ? `<label class="pay-fee"><span>₩</span><input type="text" inputmode="numeric" data-act-change="fee" data-k="${k}" value="${fmt(r.c.fee)}" placeholder="0"></label>`
       : r.c.mode === 'manual'
         ? `<label class="pay-fee"><span>${+m.slice(5)}월 ₩</span><input type="text" inputmode="numeric" data-act-change="feeManual" data-k="${k}" data-m="${m}" value="${fmt(r.c.manual[m])}" placeholder="0"></label>`
-        : '<span class="tiny">수익에 넣지 않아요</span>';
+        : r.c.mode === 'term'
+          ? `<label class="pay-fee"><span>${r.tT.label.slice(4)} ₩</span><input type="text" inputmode="numeric" data-act-change="feeTerm" data-k="${k}" data-t="${r.tT.key}" value="${fmt(r.c.term[r.tT.key])}" placeholder="정산액"></label>`
+          : '<span class="tiny">수익에 넣지 않아요</span>';
+    const termNote = r.c.mode === 'term' ? (r.paid ? `${r.paid.label}(${r.paid.range}) 정산 · 이번 달 입금` : `${r.tT.label}(${r.tT.range}) · ${+r.tT.pay.slice(5)}월 입금${+r.c.term[r.tT.key] ? ' 예정 ' + won(r.c.term[r.tT.key]) : ''}`) : '';
     return `<div class="pay-row ${r.c.mode === 'off' ? 'idle' : ''}" style="${tabVars(r.key, r.genre)}">
       <div class="pay-top">
         <div class="pay-name"><b class="ellipsis">${esc(r.name)}</b>
-          <span class="tiny">${r.has ? ['출강', '보강', '대강', '휴강', '예정'].filter((x) => r.n[x]).map((x) => `${x} ${r.n[x]}`).join(' · ') : '이 달 수업 없음'}</span></div>
-        <div class="pay-sum">${r.c.mode === 'off' ? '–' : won(r.sum)}${r.plan ? `<span class="tiny">+예정 ${won(r.plan)}</span>` : ''}</div>
+          <span class="tiny">${r.has ? ['출강', '보강', '대강', '휴강', '예정'].filter((x) => r.n[x]).map((x) => `${x} ${r.n[x]}`).join(' · ') : '이 달 수업 없음'}</span>${termNote ? `<span class="tiny term-note">${termNote}</span>` : ''}</div>
+        <div class="pay-sum">${r.c.mode === 'off' || (r.c.mode === 'term' && !r.paid) ? '–' : won(r.sum)}${r.plan ? `<span class="tiny">+예정 ${won(r.plan)}</span>` : ''}</div>
       </div>
       <div class="pay-ctl">
         <select class="pay-mode" data-act-change="feeMode" data-k="${k}">
           <option value="per" ${r.c.mode === 'per' ? 'selected' : ''}>회당</option>
           <option value="manual" ${r.c.mode === 'manual' ? 'selected' : ''}>직접 입력</option>
+          <option value="term" ${r.c.mode === 'term' ? 'selected' : ''}>분기 정산</option>
           <option value="off" ${r.c.mode === 'off' ? 'selected' : ''}>제외</option>
         </select>${input}
       </div>
@@ -1580,7 +1594,7 @@ function render({ soft = false } = {}) {
   const { parts, q } = route();
   const key = location.hash;
   // 백그라운드 새로고침 때 작성 중인 폼을 지우지 않도록
-  if (soft && key === lastRouteKey && ((isEditor(parts) && document.querySelector('#app form')) || state.dragging || document.activeElement?.matches?.('[data-cover-text], [data-act-change=fee], [data-act-change=feeManual]'))) { updateBadge(); return; }
+  if (soft && key === lastRouteKey && ((isEditor(parts) && document.querySelector('#app form')) || state.dragging || document.activeElement?.matches?.('[data-cover-text], [data-act-change=fee], [data-act-change=feeManual], [data-act-change=feeTerm]'))) { updateBadge(); return; }
   lastRouteKey = key;
   const app = $('#app');
   const top = parts[0] || 'today';
@@ -1814,10 +1828,11 @@ document.addEventListener('change', async (e) => {
     return;
   }
   if (el.dataset.actChange === 'payMonth') { location.hash = '#/pay?m=' + el.value; return; }
-  if (['fee', 'feeManual', 'feeMode'].includes(el.dataset.actChange)) {
+  if (['fee', 'feeManual', 'feeMode', 'feeTerm'].includes(el.dataset.actChange)) {
     const k = el.dataset.k, num = () => +String(el.value).replace(/[^0-9]/g, '') || 0;
     if (el.dataset.actChange === 'fee') setPay(k, { fee: num() });
     else if (el.dataset.actChange === 'feeMode') setPay(k, { mode: el.value });
+    else if (el.dataset.actChange === 'feeTerm') setPay(k, { term: { ...(state.db.fees?.[k]?.term || {}), [el.dataset.t]: num() } });
     else setPay(k, { manual: { ...(state.db.fees?.[k]?.manual || {}), [el.dataset.m]: num() } });
     render({ soft: true });
     return;

@@ -924,3 +924,4 @@ h2.band small { font-family: inherit; font-size: 13px; font-weight: 600; }
 .pay-row.idle .pay-ctl { opacity: 1; }
 .pay-row.idle { opacity: .6; }
 .pay-mode { flex: none; width: 112px !important; }
+.term-note { color: var(--accent) !important; font-weight: 600; margin-top: 2px; }
